@@ -16,6 +16,7 @@
   const store = ns.__AGY_KIT_STORE__ || window.__AGY_KIT_STORE__;
   const telemetryApi = ns.__AGY_KIT_TELEMETRY__ || window.__AGY_KIT_TELEMETRY__;
   const insightsApi = ns.__AGY_KIT_INSIGHTS__ || window.__AGY_KIT_INSIGHTS__;
+  const quotaPanelApi = ns.__AGY_KIT_QUOTA_PANEL__ || window.__AGY_KIT_QUOTA_PANEL__;
   const inlineUndoCtor = ns.__AGY_KIT_INLINE_UNDO__ || window.__AGY_KIT_INLINE_UNDO__;
   const folderStatusCtor = ns.__AGY_KIT_FOLDER_STATUS__ || window.__AGY_KIT_FOLDER_STATUS__;
   const recentSectionCtor = ns.__AGY_KIT_RECENT_SECTION__ || window.__AGY_KIT_RECENT_SECTION__;
@@ -329,7 +330,7 @@
         root.__agyView = view;
       }
       // 数据变化时更新详情；独立设置页由自己的生命周期管理。
-      const hudState = JSON.stringify(this.telemetry);
+      const hudState = JSON.stringify({ telemetry: this.telemetry, quotaDisplay: store.config.quotaDisplay || 'ring' });
       if (this.hudOpen && this.lastHudState !== hudState) {
         this.lastHudState = hudState;
         this.renderHUDContent();
@@ -454,96 +455,9 @@
           </div>` : ''}
         </div>
 
-        <!-- 模型配额池：三栏 Bento 同心双圆环仪表卡 (60px 大圆环 + 居中标头) -->
+        <!-- 模型配额池：默认同心双圆环，可选按时间窗口聚合进度条 -->
         <div data-agy-module="quotaPool" class="pt-2.5 pb-3.5 border-b border-border/40">
-          ${this.telemetry.quota.groups?.length ? (() => {
-            const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-            const shortName = n => /argon/i.test(n) ? 'Argon' : /claude|gpt/i.test(n) ? 'Claude/GPT' : /gemini/i.test(n) ? 'Gemini' : n;
-            const shortTime = s => String(s || '').replace(/后重置$/, '').replace('天', 'd').replace('小时', 'h').replace(/分钟|分/, 'm').trim();
-            return `<div style="display:grid;grid-template-columns:repeat(${Math.min(3, this.telemetry.quota.groups.length)},minmax(0,1fr));gap:6px">
-              ${this.telemetry.quota.groups.map(g => {
-                const isCurrent = g.name === this.telemetry.quota.matchedGroup;
-                const b5h = g.buckets.find(b => b.window === '5h');
-                const bWk = g.buckets.find(b => b.window === 'weekly');
-                const p5h = b5h ? Math.min(100, Math.max(0, b5h.percent)) : null;
-                const pWk = bWk ? Math.min(100, Math.max(0, bWk.percent)) : null;
-                const r5h = b5h ? Math.min(100, Math.max(0, b5h.percentRounded)) : null;
-                const rWk = bWk ? Math.min(100, Math.max(0, bWk.percentRounded)) : null;
-                // 内环 (5h): 主色调 #017ACC；外环 (1w): 同调冷青绿 #019E86（亮度权重与主色对齐）；警戒红/琥珀橙
-                const colWk = pWk !== null ? (pWk <= 20 ? '#e5484d' : (pWk <= 50 ? '#d97706' : '#019E86')) : '#71717a';
-                const col5h = p5h !== null ? (p5h <= 20 ? '#e5484d' : (p5h <= 50 ? '#d97706' : '#017ACC')) : '#71717a';
-                // 放大至 60px：外环 r=24.5 (周长 153.94)，内环 r=17 (周长 106.81，内净径 31.2px)
-                const cOut = 153.94, cIn = 106.81;
-                const dashOut = rWk > 0 ? `${((rWk / 100) * cOut).toFixed(1)} ${cOut}` : '0 153.94';
-                const dashIn = r5h > 0 ? `${((r5h / 100) * cIn).toFixed(1)} ${cIn}` : '0 106.81';
-                const centerVal = b5h ? b5h.percentRounded : (bWk ? bWk.percentRounded : 0);
-                const centerLabel = b5h ? '5h' : '1w';
-                const cardStyle = isCurrent
-                  ? 'border:1px solid rgba(1,122,204,.58);background:rgba(1,122,204,.09);'
-                  : 'border:1px solid rgba(120,120,128,.22);background:rgba(120,120,128,.05);';
-                const tooltip = [
-                  g.name,
-                  b5h ? `内环 (5h): ${b5h.percent}% · ${shortTime(b5h.resetCountdown)}` : '内环 (5h): 无',
-                  bWk ? `外环 (1w): ${bWk.percent}% · ${shortTime(bWk.resetCountdown)}` : '外环 (1w): 无'
-                ].filter(Boolean).join('\n');
-                return `
-                  <div class="rounded-xl px-1.5 pt-1.5 pb-2 flex flex-col items-center gap-1" style="${cardStyle}" title="${esc(tooltip)}">
-                    <!-- 居中标题行 -->
-                    <div class="flex items-center justify-center gap-1 w-full font-medium text-foreground/90 truncate leading-tight" style="font-size:0.625rem">
-                      ${isCurrent ? '<span style="width:6px;height:6px;border-radius:9999px;background:#017ACC;flex:none"></span>' : ''}
-                      <span class="truncate">${esc(shortName(g.name))}</span>
-                    </div>
-
-                    <!-- 放大版同心双圆环 (60×60px，间距缩减、内径 31.2px) -->
-                    <div style="position:relative;width:60px;height:60px;margin:1px 0">
-                      <svg viewBox="0 0 60 60" width="60" height="60" aria-hidden="true">
-                        <!-- 外环底轨与周额度 (1w) -->
-                        <circle cx="30" cy="30" r="24.5" fill="none" stroke="${bWk ? 'rgba(120,120,128,.18)' : 'rgba(120,120,128,.08)'}" stroke-width="2.8" ${bWk ? '' : 'stroke-dasharray="2 2"'} />
-                        ${rWk > 0 ? `<circle cx="30" cy="30" r="24.5" fill="none" stroke="${colWk}" stroke-width="2.8" stroke-linecap="round" stroke-dasharray="${dashOut}" transform="rotate(-90 30 30)" />` : ''}
-                        <!-- 内环底轨与 5h 额度 (Argon 无 5h 则显示浅虚线) -->
-                        <circle cx="30" cy="30" r="17" fill="none" stroke="${b5h ? 'rgba(120,120,128,.18)' : 'rgba(120,120,128,.08)'}" stroke-width="3" ${b5h ? '' : 'stroke-dasharray="2 2"'} />
-                        ${r5h > 0 ? `<circle cx="30" cy="30" r="17" fill="none" stroke="${col5h}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${dashIn}" transform="rotate(-90 30 30)" />` : ''}
-                      </svg>
-                      <!-- 双环圆心主读数 -->
-                      <div style="position:absolute;inset:0;padding-top:2px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1;pointer-events:none">
-                        <span class="font-mono font-bold text-foreground tabular-nums" style="font-size:9.5px;line-height:1;letter-spacing:-0.3px">${centerVal}%</span>
-                        <span class="text-muted-foreground/75 font-mono" style="font-size:7.5px;line-height:1;margin-top:1.5px">${centerLabel}</span>
-                      </div>
-                    </div>
-
-                    <!-- 统一对齐数据行 (方案 A: 内环/外环对齐) -->
-                    <div class="flex flex-col gap-0.5 w-full font-mono tabular-nums pt-0.5" style="font-size:0.5625rem">
-                      ${b5h ? `
-                        <div class="flex items-center justify-between gap-0.5" title="内环 (5h): ${b5h.percent}% · ${shortTime(b5h.resetCountdown)}">
-                          <span class="flex items-center gap-1 min-w-0">
-                            <span style="width:4.5px;height:4.5px;border-radius:9999px;background:${col5h};flex:none"></span>
-                            <span class="text-muted-foreground truncate">内环(5h)</span>
-                          </span>
-                          <span class="font-medium text-foreground/90 shrink-0">${b5h.percentRounded}% · ${shortTime(b5h.resetCountdown)}</span>
-                        </div>
-                      ` : `
-                        <div class="flex items-center justify-between gap-0.5 opacity-0 select-none pointer-events-none" aria-hidden="true">
-                          <span class="flex items-center gap-1"><span style="width:4.5px;height:4.5px"></span><span>占位</span></span>
-                          <span>--</span>
-                        </div>
-                      `}
-                      <div class="flex items-center justify-between gap-0.5" title="${bWk ? `外环 (1w): ${bWk.percent}% · ${shortTime(bWk.resetCountdown)}` : '外环 (1w): 无'}">
-                        <span class="flex items-center gap-1 min-w-0">
-                          <span style="width:4.5px;height:4.5px;border-radius:9999px;background:${colWk};flex:none"></span>
-                          <span class="text-muted-foreground truncate">外环(1w)</span>
-                        </span>
-                        <span class="font-medium text-foreground/90 shrink-0">${bWk ? `${bWk.percentRounded}% · ${shortTime(bWk.resetCountdown)}` : '--'}</span>
-                      </div>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>`;
-          })() : `
-          <div class="flex items-center justify-between text-xs">
-            <span class="text-muted-foreground">当前模型 · ${String(this.telemetry.quota.windowLabel || '5h 限额').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)}</span>
-            <span class="font-mono text-sky-500 font-medium">${this.telemetry.quotaReady ? `${this.telemetry.quota.percent}% · ${this.telemetry.quota.resetCountdown}` : '等待宿主数据'}</span>
-          </div>`}
+          ${quotaPanelApi.render(this.telemetry, store.config.quotaDisplay || 'ring')}
         </div>
 
         ${this.telemetry.error && this.telemetry.error !== '配额耗尽' ? `<p class="text-rose-500 pt-2 pb-1 text-xs font-medium">${this.telemetry.error.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)}</p>` : ''}
@@ -641,6 +555,9 @@
 
     applyModules(modules) {
       this.syncPanes();
+      for (const pane of this.panes.values()) {
+        if (pane.hudOpen) pane.renderHUDContent();
+      }
 
       if (modules.inlineUndo) this.inlineUndo.mount(); else this.inlineUndo.unmount();
       if (this.folderStatus) {

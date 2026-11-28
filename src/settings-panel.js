@@ -85,7 +85,18 @@
                       class="relative inline-flex items-center rounded-full transition-colors duration-200 ease-in-out shrink-0 h-6 w-11 cursor-pointer">
                       <span class="inline-block rounded-full transition-transform duration-200 ease-in-out shadow-sm h-4 w-4" style="background:#ffffff"></span>
                     </button>
-                  </div>`).join('')}
+                  </div>
+                  ${key === 'quotaPool' ? `
+                  <div data-agy-quota-style-row class="agy-kit-setting-row flex items-center justify-between gap-4 px-4 py-3">
+                    <div class="flex flex-col gap-1 min-w-0">
+                      <span id="agy-label-quotaDisplay" class="text-base text-foreground">配额展示样式</span>
+                      <p id="agy-desc-quotaDisplay" class="text-sm text-muted-foreground m-0">选择 HUD 面板中多模型限额的展示方式：同心双圆环（默认）或按窗口聚合进度条。</p>
+                    </div>
+                    <div role="group" aria-labelledby="agy-label-quotaDisplay" aria-describedby="agy-desc-quotaDisplay" class="flex rounded-full p-1 bg-secondary shrink-0">
+                      <button type="button" data-agy-quota-display="ring" aria-pressed="true" class="rounded-full px-3 py-1 text-xs cursor-pointer transition-colors" style="border:0">双环</button>
+                      <button type="button" data-agy-quota-display="bar" aria-pressed="false" class="rounded-full px-3 py-1 text-xs cursor-pointer transition-colors" style="border:0">进度条</button>
+                    </div>
+                  </div>` : ''}`).join('')}
               </div>
             <p class="text-sm text-muted-foreground m-0">点击底栏胶囊查看详情；再次点击、点击外部或按 Esc 关闭。此设置入口始终保留。</p>
             </section>
@@ -94,6 +105,11 @@
           button.addEventListener('click', () => {
             const key = button.dataset.agySetting;
             this.store.setModule(key, !this.store.config.modules[key]);
+          });
+        }
+        for (const button of this.panel.querySelectorAll('[data-agy-quota-display]')) {
+          button.addEventListener('click', () => {
+            this.store.setQuotaDisplay?.(button.dataset.agyQuotaDisplay);
           });
         }
         this.content.appendChild(this.panel);
@@ -124,6 +140,19 @@
         button.dataset.state = enabled ? 'checked' : 'unchecked';
         button.style.background = enabled ? 'var(--primary, var(--cta, #007acc))' : 'var(--secondary)';
         button.firstElementChild.style.transform = `translateX(${enabled ? 24 : 4}px)`;
+      }
+      const quotaEnabled = !!this.store.config.modules.quotaPool;
+      const quotaDisplay = this.store.config.quotaDisplay || 'ring';
+      const styleRow = this.panel?.querySelector('[data-agy-quota-style-row]');
+      if (styleRow) styleRow.style.opacity = quotaEnabled ? '' : '0.48';
+      for (const button of this.panel?.querySelectorAll('[data-agy-quota-display]') || []) {
+        const selected = button.dataset.agyQuotaDisplay === quotaDisplay;
+        button.disabled = !quotaEnabled;
+        button.setAttribute('aria-pressed', String(selected));
+        button.style.background = selected ? 'var(--background)' : 'transparent';
+        button.style.color = selected ? 'var(--foreground)' : 'var(--muted-foreground)';
+        button.style.boxShadow = selected ? 'var(--glass-shadow, 0 1px 3px rgba(0,0,0,.12))' : 'none';
+        button.style.cursor = quotaEnabled ? 'pointer' : 'not-allowed';
       }
     }
     close() {

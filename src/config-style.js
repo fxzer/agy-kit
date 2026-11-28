@@ -1,6 +1,7 @@
 (function () {
 'use strict';
   const ns = window[Symbol.for('agy.kit')] || window;
+  const QUOTA_DISPLAY_MODES = new Set(['bar', 'ring']);
   const DEFAULT_CONFIG = {
     modules: {
       capsule: true,          // 底栏全圆角双轨跑道胶囊
@@ -10,7 +11,8 @@
       inlineUndo: false,      // 按需开启原地撤回编辑
       folderStatus: true,     // 折叠项目文件夹状态汇总提示
       recentSection: true     // 侧边栏顶部最近任务（5/10 条）
-    }
+    },
+    quotaDisplay: 'ring'      // 配额展示样式：ring (同心双圆环，默认) | bar (按窗口聚合进度条)
   };
 
   class ConfigStore {
@@ -23,20 +25,22 @@
     load() {
       const sanitize = (source) => {
         const modules = Object.assign({}, DEFAULT_CONFIG.modules);
-        if (source && typeof source === 'object') {
+        const rawModules = source?.modules && typeof source.modules === 'object' ? source.modules : source;
+        if (rawModules && typeof rawModules === 'object') {
           for (const key of Object.keys(DEFAULT_CONFIG.modules)) {
-            if (Object.prototype.hasOwnProperty.call(source, key)) modules[key] = source[key];
+            if (Object.prototype.hasOwnProperty.call(rawModules, key)) modules[key] = rawModules[key];
           }
         }
-        return { modules };
+        const quotaDisplay = QUOTA_DISPLAY_MODES.has(source?.quotaDisplay) ? source.quotaDisplay : DEFAULT_CONFIG.quotaDisplay;
+        return { modules, quotaDisplay };
       };
       try {
         const disk = (ns.bridgeConfig || window.__AGY_KIT_BRIDGE_CONFIG__)?.settings;
-        if(disk?.modules)return sanitize(disk.modules);
+        if (disk?.modules) return sanitize(disk);
         const saved = localStorage.getItem('agy_kit_config');
         if (!saved) return JSON.parse(JSON.stringify(DEFAULT_CONFIG));
         const parsed = JSON.parse(saved);
-        return sanitize(parsed.modules);
+        return sanitize(parsed);
       } catch (e) {
         return JSON.parse(JSON.stringify(DEFAULT_CONFIG));
       }
@@ -55,13 +59,18 @@
       if(!(ns.bridgeConfig || window.__AGY_KIT_BRIDGE_CONFIG__))return;
       const client = ns.__AGY_KIT_BRIDGE_CLIENT__ || window.__AGY_KIT_BRIDGE_CLIENT__;
       if(!client)return;
-      const snapshot={modules:{...this.config.modules}};
+      const snapshot={modules:{...this.config.modules},quotaDisplay:this.config.quotaDisplay};
       this.persisting=(this.persisting||Promise.resolve()).catch(()=>{}).then(()=>client.call('/settings',snapshot,10000)).catch(error=>console.warn('[agy-kit] 设置未写入本地：',error.message));
     }
 
     setModule(key, enabled) {
       const nextModules = Object.assign({}, this.config.modules, { [key]: enabled });
       this.save({ modules: nextModules });
+    }
+
+    setQuotaDisplay(mode) {
+      if (!QUOTA_DISPLAY_MODES.has(mode) || this.config.quotaDisplay === mode) return;
+      this.save({ quotaDisplay: mode });
     }
 
     subscribe(fn) {
@@ -91,6 +100,7 @@
     #agy-kit-settings-panel [role="switch"] { width:44px; height:24px; padding:0; border:0; }
     #agy-kit-settings-panel [role="switch"] > span { width:16px; height:16px; }
     #agy-kit-settings-panel [role="switch"]:focus-visible,
+    #agy-kit-settings-panel [data-agy-quota-display]:focus-visible,
     [id^="agy-kit-capsule-root"]:focus-visible { outline:2px solid var(--primary, var(--cta, #007acc)); outline-offset:3px; }
     [data-trend-day],[data-trend-day]:focus,[data-trend-day]:focus-visible,[data-trend-day]:active { outline:none !important; box-shadow:none !important; }
 

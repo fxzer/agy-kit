@@ -4,11 +4,14 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const telemetryApi = require('../src/telemetry');
 
-function capsule() {
+function capsule(quotaDisplay) {
   const source = fs.readFileSync(require.resolve('../src/payload'), 'utf8');
   const insightsApi = require('../src/session-insights');
-  const context = vm.createContext({ paneSerial: 0, telemetryApi, insightsApi, Date,
-    store: { config: { modules: { history: true, contextDetailed: true, quotaPool: true } } },
+  const quotaPanelApi = require('../src/quota-panel');
+  const config = { modules: { history: true, contextDetailed: true, quotaPool: true } };
+  if (quotaDisplay !== undefined) config.quotaDisplay = quotaDisplay;
+  const context = vm.createContext({ paneSerial: 0, telemetryApi, insightsApi, quotaPanelApi, Date,
+    store: { config },
     document: { hidden: false } });
   vm.runInContext(source.slice(source.indexOf('  class CapsuleModule'), source.indexOf('  class AgKitApp')) + '\nthis.CapsuleModule = CapsuleModule;', context);
   const instance = new context.CapsuleModule(null);
@@ -54,7 +57,7 @@ test('冷却期间保留生成跟踪并安排到期重试，已结束会话也�
   c.onVisibility();
   assert.equal(delays.at(-1), 250);
 });
-test('配额显示为 0% 时不渲染 SVG 进度弧，消除 round linecap 红点残留', () => {
+test('默认双环模式下配额显示为 0% 时不渲染 SVG 进度弧，消除 round linecap 红点残留', () => {
   const c = capsule();
   c.telemetry.quotaReady = true;
   c.telemetry.quota.matchedGroup = 'Claude and GPT models';
@@ -80,6 +83,61 @@ test('配额显示为 0% 时不渲染 SVG 进度弧，消除 round linecap 红�
   assert.equal(progressCircles.length, 1);
   assert.match(progressCircles[0][0], /r="17"/);
   assert.match(progressCircles[0][0], /stroke="#017ACC"/);
+});
+test('进度条模式按 5 小时限额与每周限额分组聚合各模型，0% 不渲染填充条并按余量着色', () => {
+  const c = capsule('bar');
+  c.telemetry.quotaReady = true;
+  c.telemetry.quota.matchedGroup = 'Gemini Models';
+  c.telemetry.quota.groups = [
+    {
+      name: 'Gemini Models',
+      buckets: [
+        { window: '5h', label: '5h 限额', percent: 97, percentRounded: 97, resetCountdown: '5小时0分钟后重置' },
+        { window: 'weekly', label: '周限额', percent: 45, percentRounded: 45, resetCountdown: '4天22小时后重置' }
+      ]
+    },
+    {
+      name: 'Claude and GPT models',
+      buckets: [
+        { window: '5h', label: '5h 限额', percent: 18, percentRounded: 18, resetCountdown: '2小时10分钟后重置' },
+        { window: 'weekly', label: '周限额', percent: 0.4, percentRounded: 0, resetCountdown: '6天3小时后重置' }
+      ]
+    }
+  ];
+  c.renderHUDContent();
+  const html = c.hud.innerHTML;
+  assert.doesNotMatch(html, /<circle/);
+  const idx5hTitle = html.indexOf('data-agy-quota-group="5h"');
+  const idxWkTitle = html.indexOf('data-agy-quota-group="weekly"');
+  assert.ok(idx5hTitle >= 0 && idxWkTitle > idx5hTitle);
+  const group5hHtml = html.slice(idx5hTitle, idxWkTitle);
+  assert.match(group5hHtml, /5 小时限额/);
+  assert.match(group5hHtml, /Gemini/);
+  assert.match(group5hHtml, /Claude\/GPT/);
+  assert.match(group5hHtml, /5h0m<\/span>[\s\S]*?<strong[^>]*>97%<\/strong>/);
+  assert.match(group5hHtml, /2h10m<\/span>[\s\S]*?<strong[^>]*>18%<\/strong>/);
+  assert.match(group5hHtml, /width:97%;height:100%;background:#017ACC/);
+  assert.match(group5hHtml, /width:18%;height:100%;background:#e5484d/);
+  const groupWkHtml = html.slice(idxWkTitle);
+  assert.match(groupWkHtml, /每周限额/);
+  assert.match(groupWkHtml, /width:45%;height:100%;background:#d97706/);
+  assert.equal((groupWkHtml.match(/data-agy-quota-fill="true"/g) || []).length, 1);
+});
+test('仅有每周限额的模型组在进度条模式下省略空 5 小时分组', () => {
+  const c = capsule('bar');
+  c.telemetry.quotaReady = true;
+  c.telemetry.quota.matchedGroup = 'Gemini 4 Argon';
+  c.telemetry.quota.groups = [
+    {
+      name: 'Gemini 4 Argon',
+      buckets: [{ window: 'weekly', label: '周限额', percent: 69, percentRounded: 69, resetCountdown: '6天21小时后重置' }]
+    }
+  ];
+  c.renderHUDContent();
+  assert.doesNotMatch(c.hud.innerHTML, /data-agy-quota-group="5h"/);
+  assert.match(c.hud.innerHTML, /data-agy-quota-group="weekly"/);
+  assert.match(c.hud.innerHTML, /Argon/);
+  assert.match(c.hud.innerHTML, /6d21h<\/span>[\s\S]*?<strong[^>]*>69%<\/strong>/);
 });
 test('无上下文分类快照时展示空进度条且隐藏下方六项细分指标', () => {
   const c = capsule();

@@ -29,7 +29,7 @@ async function start(options={}) {
         let body='';for await(const chunk of req){body+=chunk;if(body.length>2*1024*1024)throw new Error('请求超过 2 MiB');}
         const data=body?JSON.parse(body):{};
         if(req.url==='/shutdown' && options.daemon){send(200,{ok:true});server.close(()=>process.exit());return;}
-        if(req.url==='/settings')return send(200,data.modules?settings.write(data,settingsFile):settings.read(settingsFile));
+        if(req.url==='/settings')return send(200,(data.modules||data.quotaDisplay!==undefined)?settings.write(data,settingsFile):settings.read(settingsFile));
         if(req.url==='/health')return send(200,{ok:true,version:1,build});
         if(req.url==='/record'){
           if(!Array.isArray(data.records)||data.records.length>500)throw new Error('记录格式或数量无效');
