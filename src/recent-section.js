@@ -42,8 +42,8 @@
     .agy-recent-new-btn { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px; color: var(--muted-foreground); background: transparent; flex-shrink: 0; cursor: pointer; outline: none; transition: background-color 0.12s ease, color 0.12s ease; }
     .agy-recent-new-btn svg { width: 16px; height: 16px; }
     .agy-recent-new-btn:hover, .agy-recent-new-btn:focus-visible { color: var(--foreground); background-color: var(--sidebar-secondary, rgba(120, 120, 128, 0.18)); }
-    .agy-recent-list { display: flex; flex-direction: column; gap: 1px; max-height: 42vh; overflow-y: auto; }
-    .agy-recent-row { border: 0; text-align: left; font: inherit; }
+    .agy-recent-list { display: flex; flex-direction: column; gap: 1px; max-height: 42vh; overflow-y: auto; overscroll-behavior: contain; }
+    .agy-recent-row { border: 0; text-align: left; font: inherit; flex-shrink: 0; }
     .agy-recent-project-add { display: inline-flex; align-items: center; justify-content: center; width: 1.35em; height: 1.35em; margin: -0.175em -2px -0.175em 4px; border-radius: 4px; color: var(--muted-foreground); background: transparent; opacity: 0; pointer-events: none; flex-shrink: 0; cursor: pointer; transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease; }
     .agy-recent-row:hover .agy-recent-project-add, .agy-recent-row:focus-within .agy-recent-project-add { opacity: 1; pointer-events: auto; }
     .agy-recent-project-add:hover, .agy-recent-project-add:focus-visible { color: var(--foreground); background-color: var(--sidebar-secondary, rgba(120, 120, 128, 0.18)); outline: none; }
@@ -388,6 +388,7 @@
         section.innerHTML = html;
         section.__agyHtml = html;
       }
+      this._syncListHeight(section);
     }
 
     unmount() {
@@ -407,6 +408,22 @@
       this._clearSlotStyles();
       this.style?.remove();
       this.style = null;
+    }
+
+    _syncListHeight(section) {
+      const listEl = section?.querySelector?.('.agy-recent-list');
+      if (!listEl?.style) return;
+      const children = listEl.children;
+      if (!children || children.length <= 5) {
+        listEl.style.maxHeight = '';
+        return;
+      }
+      const firstRect = children[0]?.getBoundingClientRect?.();
+      const fifthRect = children[4]?.getBoundingClientRect?.();
+      if (firstRect && fifthRect && fifthRect.bottom > firstRect.top) {
+        const fiveHeight = Math.ceil(fifthRect.bottom - firstRect.top);
+        listEl.style.maxHeight = `min(${fiveHeight}px, 42vh)`;
+      }
     }
 
     _applyLayout(section, slot, isBoundedSlot, rowGap) {

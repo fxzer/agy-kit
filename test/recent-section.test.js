@@ -287,6 +287,7 @@ test('Antigravity 2.35+ 多层 block 包装下，将区块挂载到外层纵向 
         innerHTML: '',
         setAttribute() {},
         addEventListener() {},
+        querySelector() { return null; },
         remove() {
           el.isConnected = false;
           const i = shellChildren.indexOf(el);
@@ -357,6 +358,118 @@ test('移动端首页等非独立滚动场景下不强行覆盖 slot 的弹性�
     assert.equal(resolved.rowGap, 0);
   } finally {
     global.document = prevDoc;
+    global.getComputedStyle = prevGcs;
+  }
+});
+
+test('展开 10 条时锁定列表高度为前 5 条总高，收起至 5 条时恢复默认高度', () => {
+  const prevDoc = global.document, prevWin = global.window, prevGcs = global.getComputedStyle;
+  const summaries = {};
+  for (let i = 1; i <= 8; i++) {
+    summaries[`c${i}`] = {
+      status: 1,
+      lastModifiedTime: { seconds: 1000 + i },
+      annotations: { title: `会话${i}` },
+      trajectoryMetadata: { projectId: 'p1' }
+    };
+  }
+  const state = { conversation: { localLastViewedTimes: {} }, trajectorySummaries: { summaries } };
+  const store = { getState: () => state, subscribe: () => () => {} };
+  const router = { navigate() {}, buildLocation() {} };
+
+  const shellChildren = [];
+  const scrollShell = {
+    children: shellChildren,
+    insertBefore(el, ref) {
+      el.parentElement = scrollShell;
+      const idx = shellChildren.indexOf(ref);
+      if (idx >= 0) shellChildren.splice(idx, 0, el);
+      else shellChildren.push(el);
+    }
+  };
+  const slot = { parentElement: scrollShell, className: 'w-full relative flex-1 min-h-0 h-full', style: makeStyleMock() };
+  shellChildren.push(slot);
+  const sidebar = {
+    parentElement: slot,
+    hasAttribute: attr => attr === 'data-sidebar-scroll-container',
+    firstElementChild: {
+      __reactFiber$1: {
+        memoizedState: { memoizedState: [{ id: 'p1', label: 'agy-kit', conversationIds: Object.keys(summaries) }] },
+        dependencies: { firstContext: { memoizedValue: { store, navigate: router.navigate, buildLocation: router.buildLocation } } },
+        return: null
+      }
+    }
+  };
+
+  let createdSection = null;
+  let currentCount = 0;
+  const listEl = {
+    style: { maxHeight: '' },
+    get children() {
+      return Array.from({ length: currentCount }, (_, idx) => ({
+        getBoundingClientRect: () => ({ top: idx * 49, bottom: idx * 49 + 48 })
+      }));
+    }
+  };
+  global.getComputedStyle = el => el === scrollShell
+    ? { display: 'flex', flexDirection: 'column', rowGap: '16px' }
+    : { display: 'block', overflowY: 'auto', rowGap: '0px' };
+  global.document = {
+    body: {},
+    documentElement: { lang: 'zh-CN' },
+    head: { appendChild() {} },
+    createElement: tag => {
+      if (tag === 'style') return { remove() {} };
+      const listeners = {};
+      let html = '';
+      const el = {
+        tagName: tag.toUpperCase(),
+        parentElement: null,
+        style: makeStyleMock(),
+        listeners,
+        set innerHTML(v) {
+          html = v;
+          currentCount = (v.match(/data-recent-id=/g) || []).length;
+        },
+        get innerHTML() { return html; },
+        setAttribute() {},
+        addEventListener(t, fn) { listeners[t] = fn; },
+        querySelector: sel => sel === '.agy-recent-list' ? listEl : null,
+        remove() {
+          const i = shellChildren.indexOf(el);
+          if (i >= 0) shellChildren.splice(i, 1);
+        }
+      };
+      createdSection = el;
+      return el;
+    },
+    querySelector: sel => sel === '[data-testid="conversation-list-sidebar"]' ? sidebar : null,
+    hasFocus: () => true
+  };
+  global.window = { addEventListener() {}, removeEventListener() {} };
+
+  try {
+    const mod = new RecentSectionModule();
+    mod.mount();
+    assert.equal(currentCount, 5);
+    assert.equal(listEl.style.maxHeight, '');
+
+    // 点击显示更多（8条）：高度锁定为前 5 条底边减首条顶边 = 4*49+48 = 244px
+    createdSection.listeners.click({
+      target: { closest: sel => sel === '[data-recent-more]' ? {} : null }
+    });
+    assert.equal(currentCount, 8);
+    assert.equal(listEl.style.maxHeight, 'min(244px, 42vh)');
+
+    // 再次点击收起至 5 条：恢复默认高度约束
+    createdSection.listeners.click({
+      target: { closest: sel => sel === '[data-recent-more]' ? {} : null }
+    });
+    assert.equal(currentCount, 5);
+    assert.equal(listEl.style.maxHeight, '');
+  } finally {
+    global.document = prevDoc;
+    global.window = prevWin;
     global.getComputedStyle = prevGcs;
   }
 });
