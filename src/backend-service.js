@@ -35,7 +35,7 @@ async function start(options={}) {
           if(!Array.isArray(data.records)||data.records.length>500)throw new Error('记录格式或数量无效');
           const job=writeQueue.then(()=>store.record(data.records));writeQueue=job.catch(()=>{});await job;return send(200,{ok:true});
         }
-        if(req.url==='/history'){await writeQueue;return send(200,await store.scan());}
+        if(req.url==='/history'){await writeQueue;return send(200,await store.scan(data?.sessionMeta));}
         return send(404,{error:'未找到本地功能'});
       }catch(e){if(!res.headersSent)send(400,{error:e.message});else res.end();}
     });

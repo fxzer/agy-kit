@@ -1,5 +1,37 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('fs');const os=require('os');const path=require('path');
-const {HistoryStore}=require('../src/history-store');
+ const {HistoryStore}=require('../src/history-store');
+test('HistoryStore 归档并聚合项目工作区与会话排行，自动补全同会话旧记录',async t=>{
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'agy-proj-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const s1='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',s2='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+ const store=new HistoryStore({home});
+ await store.record([
+  {session:s1,step:1,date:'2026-11-30',model:'m1',input:1000,output:200},
+  {session:s1,step:2,date:'2026-11-30',model:'m1',input:2000,output:300,project:'agy-kit',title:'功能升级'},
+  {session:s2,step:1,date:'2026-11-30',model:'m2',input:500,output:100,project:'macflow',title:'背景优化'}
+ ]);
+ const res=await store.scan();
+ assert.deepEqual(res.projects.map(p=>[p.name,p.tokens,p.sessions]),[['agy-kit',3500,1],['macflow',600,1]]);
+ assert.deepEqual(res.sessions.map(s=>[s.title,s.project,s.tokens]),[['功能升级','agy-kit',3500],['背景优化','macflow',600]]);
+ assert.equal(res.dailyDetails['2026-11-30'].models.m1,3500);
+ assert.deepEqual(res.dailyDetails['2026-11-30'].projects['agy-kit'].sessions,[s1]);
+});
+test('HistoryStore 从本地 annotations/*.pbtxt 与客户端传入元数据补全历史会话标题与项目',async t=>{
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'agy-anno-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const s1='cccccccc-cccc-cccc-cccc-cccccccccccc',s2='dddddddd-dddd-dddd-dddd-dddddddddddd';
+ const annoDir=path.join(home,'.gemini','antigravity','annotations');fs.mkdirSync(annoDir,{recursive:true});
+ fs.writeFileSync(path.join(annoDir,`${s1}.pbtxt`),'title:"\\351\\241\\271\\347\\233\\256\\346\\236\\266\\346\\236\\204"  last_user_view_time:{seconds:1}');
+ const store=new HistoryStore({home});
+ await store.record([
+  {session:s1,step:1,date:'2026-11-29',model:'m1',input:900,output:100},
+  {session:s2,step:1,date:'2026-11-29',model:'m1',input:400,output:100}
+ ]);
+ const res=await store.scan({[s2]:{title:'侧边栏新会话',project:'agy-kit'}});
+ const map=new Map(res.sessions.map(s=>[s.id,s]));
+ assert.equal(map.get(s1).title,'项目架构');
+ assert.equal(map.get(s2).title,'侧边栏新会话');
+ assert.equal(map.get(s2).project,'agy-kit');
+ assert.equal(res.projects.find(p=>p.name==='agy-kit').tokens,500);
+});
 test('历史按会话步骤去重，排除 CLI 日志与旧归档',async t=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'agy-history-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
  const session='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';const dir=path.join(home,'.gemini/antigravity/brain',session,'.system_generated/logs');fs.mkdirSync(dir,{recursive:true});
