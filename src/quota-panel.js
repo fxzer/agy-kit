@@ -19,20 +19,21 @@
     const shortCountdown = shortTime(rawCountdown);
     const tip = `${fullName} · ${windowTitle}: 剩余 ${p}% · ${rawCountdown}`;
     const dotColor = isCurrent ? '#017ACC' : 'transparent';
+    const labelPrefix = windowTitle.includes('5') ? '5h' : '周限';
     return `
-      <div data-agy-quota-bar="true" data-window="${esc(windowTitle)}" class="flex flex-col gap-1" title="${esc(tip)}">
+      <div data-agy-quota-bar="true" data-window="${esc(windowTitle)}" class="flex flex-col gap-1.5" title="${esc(tip)}">
         <div class="flex items-center justify-between gap-2 leading-tight">
           <span class="flex items-center gap-1.5 min-w-0">
             <span style="width:6px;height:6px;border-radius:9999px;background:${dotColor};flex:none" aria-hidden="true"></span>
-            <span class="truncate ${isCurrent ? 'font-medium text-foreground' : 'text-foreground/80'}" style="font-size:0.6875rem">${esc(name)}</span>
+            <span class="truncate ${isCurrent ? 'font-medium text-foreground' : 'text-foreground/85'}" style="font-size:0.75rem">${labelPrefix} (${esc(name)})</span>
           </span>
           <span class="flex items-center gap-1 font-mono tabular-nums shrink-0 text-muted-foreground" style="font-size:0.6875rem">
-            <span>${esc(shortCountdown)}</span>
+            <span>${esc(rawCountdown)}</span>
             <span aria-hidden="true" class="opacity-50">·</span>
-            <strong class="font-medium text-foreground/90 text-right" style="min-width:2.5em">${r}%</strong>
+            <span class="text-foreground/90 font-medium">剩余 ${r}%</span>
           </span>
         </div>
-        <div class="w-full rounded-full overflow-hidden" style="height:5px;background:rgba(120,120,128,.2)">
+        <div class="w-full rounded-full overflow-hidden" style="height:6px;background:rgba(120,120,128,.22)">
           ${r > 0 ? `<div data-agy-quota-fill="true" class="rounded-full transition-all" style="width:${r}%;height:100%;background:${color}"></div>` : ''}
         </div>
       </div>`;
