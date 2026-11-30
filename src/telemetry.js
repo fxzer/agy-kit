@@ -24,8 +24,12 @@
     return { tokensUsed: null, tokenBudget: null, speedTps: 0, streamSpeedTps: null, durationSec: null, modelName: '新对话 · 尚未生成',
       compositionReady: false, quotaReady: false, source: '', error: '', retryAt: 0, archiveError: '', archiveRetryAt: 0, running: false, liveEstimate: false, sources: [], sourcesOther: null, sourcesTotal: 0, compression: null,
       composition: { system: 0, tools: 0, user: 0, thinking: 0, response: 0, toolResults: 0, cacheHitRatio: '未上报' },
+      compositionDetailed: [],
       quota: { percent: null, percentRounded: null, windowLabel: '5h 限额', resetCountdown: null, weeklyPercent: null, weeklyPercentRounded: null, weeklyResetCountdown: null, matchedGroup: null, groups: [] },
-      timing: { ttft: null } };
+      timing: { ttft: null },
+      turnStats: { outputTokens: null, thinkingTokens: null, cacheReadTokens: null },
+      recentTurns: [],
+      sessionStats: { totalTokens: 0, turns: 0, avgSpeedTps: null, avgTtft: null } };
   }
   function extractFraction(obj, allowResetOnly = false) {
     if (!obj || typeof obj !== 'object') return null;
@@ -169,6 +173,11 @@
     const totalPrompt = (input || 0) + cached + cacheCreate;
     state.composition.cacheHitRatio = promptReported && totalPrompt > 0
       ? `${(cached / totalPrompt * 100).toFixed(1)}%` : '未上报';
+    state.turnStats = {
+      outputTokens: promptReported || output > 0 ? output : null,
+      thinkingTokens: thinkingOutput,
+      cacheReadTokens: promptReported ? cached : null
+    };
     if (detailed && context?.tokenBreakdown?.groups?.length) {
       const c = state.composition;
       for (const g of context.tokenBreakdown.groups) {
@@ -184,6 +193,9 @@
           }
         }
       }
+      state.compositionDetailed = insights.buildCompositionBreakdown
+        ? insights.buildCompositionBreakdown(context.tokenBreakdown.groups)
+        : [];
       // 宿主历史拆分合并思考与回复，不能把最新一轮比例套用到整段历史。
       c.thinking = null;
       state.compositionReady = true;
@@ -262,6 +274,49 @@
     }
     return {
       async poll(target, modules, sessionId, selectedModel = null, forceQuota = false, pollOptions = {}) {
+          const calcRowTokens = (r) => {
+          const u = r?.chatModel?.usage;
+          if (!u) return 0;
+          const sum = (number(u.inputTokens) || 0) + (number(u.cacheReadTokens) || 0) + (number(u.cacheCreationTokens) || 0) + (number(u.outputTokens) || 0);
+          return sum > 0 ? sum : (number(r?.chatModel?.chatStartMetadata?.contextWindowMetadata?.estimatedTokensUsed) || 0);
+        };
+        const summarizeTurn = (r, idx) => {
+          const cm = r?.chatModel;
+          const u = cm?.usage || {};
+          const input = number(u.inputTokens) || 0;
+          const cacheRead = number(u.cacheReadTokens) || 0;
+          const cacheCreate = number(u.cacheCreationTokens) || 0;
+          const output = number(u.outputTokens) || 0;
+          const thinking = number(u.thinkingOutputTokens);
+          const promptTotal = input + cacheRead + cacheCreate;
+          const est = number(cm?.chatStartMetadata?.contextWindowMetadata?.estimatedTokensUsed);
+          const contextUsed = promptTotal > 0 ? promptTotal + output : est;
+          const totalTokens = calcRowTokens(r);
+          const ttft = seconds(cm?.timeToFirstToken);
+          const stream = seconds(cm?.streamingDuration);
+          const totalSec = (ttft || 0) + (stream || 0);
+          const speedTps = output > 0 && totalSec > 0 ? Number((output / totalSec).toFixed(1)) : null;
+          const stepIdx = r?.stepIndices?.at(-1);
+          return {
+            index: idx,
+            stepIdx: Number.isInteger(stepIdx) ? stepIdx : null,
+            model: cm?.modelDisplayName || cm?.model || '',
+            label: '',
+            ttft: ttft === null ? null : Number(ttft.toFixed(2)),
+            streamSec: stream === null ? null : Number(stream.toFixed(2)),
+            durationSec: totalSec > 0 ? Number(totalSec.toFixed(2)) : null,
+            speedTps,
+            input: number(u.inputTokens) !== null ? input : null,
+            cacheRead: number(u.cacheReadTokens) !== null ? cacheRead : null,
+            cacheCreate: number(u.cacheCreationTokens) !== null ? cacheCreate : null,
+            output: number(u.outputTokens) !== null ? output : null,
+            thinking,
+            promptTotal,
+            contextUsed,
+            totalTokens,
+            isCompression: false
+          };
+        };
         const id = sessionId === undefined ? location.pathname.match(/^\/c\/([a-f0-9-]{36})(?:\/|$)/i)?.[1] || null : sessionId;
         if (id !== activeId) {
           controller?.abort();
@@ -309,7 +364,13 @@
             archiveRows = rows; archiveSteps = full.trajectory?.steps || [];
             const totalSteps = Number(full.numTotalSteps || archiveSteps.length || 0);
             archiveOffset = Math.max(0, totalSteps - archiveSteps.length);
-            entry = { count: Number(full.numTotalGeneratorMetadata || rows.length), row: rows.filter(r => r.chatModel).at(-1), validRow: rows.filter(hasContext).at(-1) || null, stepCount: totalSteps, archiveCount: 0 };
+            const rowTokens = new Map();
+            const turnRows = new Map();
+            rows.forEach((r, idx) => {
+              rowTokens.set(idx, calcRowTokens(r));
+              if (r?.chatModel) turnRows.set(idx, summarizeTurn(r, idx));
+            });
+            entry = { count: Number(full.numTotalGeneratorMetadata || rows.length), row: rows.filter(r => r.chatModel).at(-1), validRow: rows.filter(hasContext).at(-1) || null, stepCount: totalSteps, archiveCount: 0, rowTokens, turnRows };
           } else {
             // 采集游标与已落盘游标分开：失败批次从已确认位置重新读取。
             const metadataOffset = Math.max(0, Math.min(entry.count - 1, shouldArchive ? entry.archiveCount : entry.count - 1));
@@ -318,9 +379,15 @@
             archiveRows = rows;
             const indices = rows.map(r => r.stepIndices?.at(-1)).filter(Number.isInteger);
             if (indices.length) minRowIdx = Math.min(...indices);
+            const rowTokens = entry.rowTokens || new Map();
+            const turnRows = entry.turnRows || new Map();
+            rows.forEach((r, idx) => {
+              rowTokens.set(metadataOffset + idx, calcRowTokens(r));
+              if (r?.chatModel) turnRows.set(metadataOffset + idx, summarizeTurn(r, metadataOffset + idx));
+            });
             if (rows.length) {
               const validTail = rows.filter(hasContext).at(-1);
-              entry = { ...entry, count: metadataOffset + rows.length, row: rows.filter(r => r.chatModel).at(-1) || entry.row, validRow: validTail || entry.validRow || null };
+              entry = { ...entry, count: metadataOffset + rows.length, row: rows.filter(r => r.chatModel).at(-1) || entry.row, validRow: validTail || entry.validRow || null, rowTokens, turnRows };
             }
           }
           if (stopped || activeId !== id) return;
@@ -362,11 +429,31 @@
           next.liveEstimate = progress.liveEstimate;
           if (progress.running) next.speedTps = progress.speedTps || 0;
           next.compression = entry.compression || null;
+          let sessionTotal = 0, spdSum = 0, spdCnt = 0, ttftSum = 0, ttftCnt = 0, prevCtx = null;
+          if (entry.rowTokens) {
+            for (const v of entry.rowTokens.values()) sessionTotal += v;
+          }
+          const orderedTurns = entry.turnRows ? [...entry.turnRows.values()].sort((a, b) => a.index - b.index) : [];
+          for (const t of orderedTurns) {
+            if (Number.isInteger(t.stepIdx) && entry.stepLabels?.[t.stepIdx]) t.label = entry.stepLabels[t.stepIdx];
+            t.isCompression = Boolean(prevCtx && t.contextUsed && prevCtx - t.contextUsed > 5000 && (prevCtx - t.contextUsed) / prevCtx >= 0.25);
+            if (t.contextUsed) prevCtx = t.contextUsed;
+            if (Number.isFinite(t.speedTps) && t.speedTps > 0) { spdSum += t.speedTps; spdCnt += 1; }
+            if (Number.isFinite(t.ttft)) { ttftSum += t.ttft; ttftCnt += 1; }
+          }
+          next.recentTurns = orderedTurns.slice(-50);
+          next.sessionStats = {
+            totalTokens: sessionTotal,
+            turns: entry.count || 0,
+            avgSpeedTps: spdCnt > 0 ? Number((spdSum / spdCnt).toFixed(1)) : null,
+            avgTtft: ttftCnt > 0 ? Number((ttftSum / ttftCnt).toFixed(2)) : null
+          };
           if (!modules.quotaPool) next.quotaReady = false;
           Object.assign(target, next, { archiveError: entry.archiveError || '', archiveRetryAt: entry.archiveRetryAt || 0 });
           if (shouldArchive) {
             try {
-              await bridgeClient.record(id, archiveRows, archiveSteps, archiveOffset);
+              const meta = insights.resolveSessionMeta ? insights.resolveSessionMeta(id) : {};
+              await bridgeClient.record(id, archiveRows, archiveSteps, archiveOffset, meta);
               entry.archiveCount = entry.count;
               entry.archiveError = '';
               entry.archiveRetryAt = 0;
@@ -393,7 +480,7 @@
       reanalyze(target, modules, selectedModel = null) {
         const cached = activeId ? cache.get(activeId) : null;
         const next = analyze(cached?.row || null, quotaState.configs, modules.contextDetailed, selectedModel, quotaState.quotaGroups, cached?.stepLabels, cached?.validRow || null);
-        for (const key of ['running', 'liveEstimate', 'compression', 'error', 'retryAt', 'archiveError', 'archiveRetryAt']) next[key] = target[key];
+        for (const key of ['running', 'liveEstimate', 'compression', 'sessionStats', 'recentTurns', 'error', 'retryAt', 'archiveError', 'archiveRetryAt']) next[key] = target[key];
         if (target.liveEstimate) next.speedTps = target.speedTps;
         if (!modules.quotaPool) next.quotaReady = false;
         Object.assign(target, next);

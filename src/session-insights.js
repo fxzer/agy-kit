@@ -196,7 +196,103 @@
     if (row.length > 0) flush();
     return out;
   }
-  const api = { resolveSession, resolveModel, classify, sources, sourceMap, squarify, estimate, track };
+  const DETAIL_COLORS = {
+    results: '#10b981', response: '#3b82f6', tools: '#f59e0b', mcpTools: '#ec4899',
+    system: '#8b5cf6', skills: '#14b8a6', userRules: '#6366f1', mcpDefs: '#a855f7',
+    subagents: '#0ea5e9', checkpoint: '#eab308', user: '#06b6d4'
+  };
+  const DETAIL_LABELS = {
+    results: '工具结果', response: '思考+回复', tools: '系统工具', mcpTools: 'MCP 工具',
+    system: '系统提示词', skills: 'Skill', userRules: '用户规则', mcpDefs: 'MCP 定义',
+    subagents: '子代理/通知', checkpoint: '压缩摘要', user: '用户消息'
+  };
+  function buildCompositionBreakdown(groups = []) {
+    const totals = new Map();
+    const add = (key, val) => { const n = Number(val) || 0; if (n > 0) totals.set(key, (totals.get(key) || 0) + n); };
+    for (const g of groups) {
+      if (g.type === 'TOKEN_TYPE_SYSTEM_PROMPT') {
+        if (g.children?.length) {
+          for (const ch of g.children) {
+            if (ch.name === 'skills') add('skills', ch.numTokens);
+            else if (ch.name === 'user_rules') add('userRules', ch.numTokens);
+            else if (ch.name === 'mcp_servers') add('mcpDefs', ch.numTokens);
+            else if (ch.name === 'subagents') add('subagents', ch.numTokens);
+            else add('system', ch.numTokens);
+          }
+        } else add('system', g.numTokens);
+      } else if (g.type === 'TOKEN_TYPE_TOOLS') {
+        if (g.children?.length) {
+          for (const ch of g.children) add(/^mcp_/i.test(String(ch.name || '')) ? 'mcpTools' : 'tools', ch.numTokens);
+        } else add('tools', g.numTokens);
+      } else if (g.type === 'TOKEN_TYPE_CHAT_MESSAGES') {
+        for (const ch of g.children || []) {
+          if (/USER_INPUT/.test(ch.name)) add('user', ch.numTokens);
+          else if (/PLANNER_RESPONSE/.test(ch.name)) add('response', ch.numTokens);
+          else if (/SYSTEM_MESSAGE/.test(ch.name)) add('subagents', ch.numTokens);
+          else if (/CHECKPOINT/.test(ch.name)) add('checkpoint', ch.numTokens);
+          else add('results', ch.numTokens);
+        }
+      }
+    }
+    return [...totals.entries()]
+      .map(([key, tokens]) => ({ key, label: DETAIL_LABELS[key] || key, tokens, color: DETAIL_COLORS[key] || '#10b981' }))
+      .sort((a, b) => b.tokens - a.tokens);
+  }
+  function extractMetaFromSummary(sessionId, summary, bindings) {
+    let project = '';
+    const title = String(summary?.annotations?.title || summary?.summary || '').trim();
+    const pid = summary?.trajectoryMetadata?.projectId;
+    if (pid && pid !== 'outside-of-project' && bindings?.projectLabels?.has?.(pid)) {
+      project = String(bindings.projectLabels.get(pid) || '').trim();
+    } else if (summary?.trajectoryMetadata?.workspaceUris?.[0]) {
+      project = decodeURIComponent(String(summary.trajectoryMetadata.workspaceUris[0]).split('/').filter(Boolean).pop() || '');
+    } else if (bindings?.groupsById && bindings?.projectLabels) {
+      for (const [gid, ids] of bindings.groupsById.entries()) {
+        if (gid && gid !== 'outside-of-project' && Array.isArray(ids) && ids.includes(sessionId)) {
+          project = String(bindings.projectLabels.get(gid) || '').trim();
+          break;
+        }
+      }
+    }
+    return { project: project.slice(0, 80), title: title.slice(0, 120) };
+  }
+  function resolveSessionMeta(sessionId) {
+    let project = '', title = '';
+    try {
+      const bindings = root[Symbol.for('agy.kit')]?.__AGY_KIT_SIDEBAR_API__?.findSidebarBindings?.();
+      const summaries = bindings?.store?.getState?.()?.trajectorySummaries?.summaries;
+      if (summaries && sessionId && summaries[sessionId]) {
+        ({ project, title } = extractMetaFromSummary(sessionId, summaries[sessionId], bindings));
+      }
+      if ((!title || !project) && typeof document === 'object' && typeof document.title === 'string') {
+        const activeId = resolveSession(document.querySelector?.('[data-testid="agent-input-box"]') || document.body);
+        if (!activeId || activeId === sessionId) {
+          const parts = document.title.split(' - ');
+          if (parts.length >= 3 && parts.at(-1) === 'Antigravity') {
+            const rawProj = parts.at(-2).trim();
+            if (!project) project = /^Outside of Project$/i.test(rawProj) ? '' : rawProj.slice(0, 80);
+            if (!title) title = parts.slice(0, -2).join(' - ').trim().slice(0, 120);
+          }
+        }
+      }
+    } catch {}
+    return { project, title };
+  }
+  function collectAllSessionMeta() {
+    const map = {};
+    try {
+      const bindings = root[Symbol.for('agy.kit')]?.__AGY_KIT_SIDEBAR_API__?.findSidebarBindings?.();
+      const summaries = bindings?.store?.getState?.()?.trajectorySummaries?.summaries;
+      if (!summaries || typeof summaries !== 'object') return map;
+      for (const [id, summary] of Object.entries(summaries)) {
+        if (!/^[a-f\d-]{36}$/i.test(id)) continue;
+        const meta = extractMetaFromSummary(id, summary, bindings);
+        if (meta.title || meta.project) map[id] = meta;
+      }
+    } catch {}
+    return map;
+  }
+  const api = { resolveSession, resolveModel, resolveSessionMeta, collectAllSessionMeta, classify, sources, sourceMap, buildCompositionBreakdown, squarify, estimate, track };
   const ns = root[Symbol.for('agy.kit')] || root;
   if (typeof module === 'object' && module.exports) module.exports = api;
   else ns.__AGY_KIT_INSIGHTS__ = api;

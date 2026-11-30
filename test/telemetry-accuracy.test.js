@@ -135,3 +135,80 @@ test('归档尚在途时切换会话会安排重试，旧归档完成不污染�
   assert.equal(target.tokensUsed, 120);
   assert.equal(target.retryAt, 0);
 });
+test('turnStats 与 sessionStats 在增量轮询下按索引去重累加，不重复计算', async t => {
+  mockRuntime(t);
+  let phase = 0;
+  const rows = [
+    { stepIndices: [0], chatModel: { model: 'm1', usage: { inputTokens: 100, cacheReadTokens: 200, outputTokens: 50, thinkingOutputTokens: 20 } } },
+    { stepIndices: [2], chatModel: { model: 'm1', usage: { inputTokens: 150, cacheReadTokens: 300, outputTokens: 80 } } }
+  ];
+  global.fetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (url.endsWith('/GetCascadeTrajectory')) {
+      return { ok: true, json: async () => ({ numTotalSteps: 2, numTotalGeneratorMetadata: 1, trajectory: { generatorMetadata: rows.slice(0, 1), steps: [{}, { status: 'DONE' }] } }) };
+    }
+    if (url.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+      return { ok: true, json: async () => ({ generatorMetadata: rows.slice(body.generatorMetadataOffset, phase + 1) }) };
+    }
+    return { ok: true, json: async () => ({ steps: [{}, { status: 'DONE' }] }) };
+  };
+  const collector = create({ quotaState: createQuotaState() }), target = {}, modules = { quotaPool: false, history: false };
+  t.after(() => collector.stop());
+  await collector.poll(target, modules, session);
+  assert.deepEqual(target.turnStats, { outputTokens: 50, thinkingTokens: 20, cacheReadTokens: 200 });
+  assert.deepEqual(target.sessionStats, { totalTokens: 350, turns: 1, avgSpeedTps: null, avgTtft: null });
+  phase = 1;
+  await collector.poll(target, modules, session);
+  assert.deepEqual(target.turnStats, { outputTokens: 80, thinkingTokens: null, cacheReadTokens: 300 });
+  assert.deepEqual(target.sessionStats, { totalTokens: 350 + 530, turns: 2, avgSpeedTps: null, avgTtft: null });
+  await collector.poll(target, modules, session);
+  assert.deepEqual(target.sessionStats, { totalTokens: 880, turns: 2, avgSpeedTps: null, avgTtft: null });
+  assert.equal(target.recentTurns.length, 2);
+});
+test('recentTurns 计算会话均速、平均首字并识别压缩步；compositionDetailed 细分 MCP/Skill/Rules', async t => {
+  mockRuntime(t);
+  const rows = [
+    { stepIndices: [0], chatModel: { model: 'm1', timeToFirstToken: '1.0s', streamingDuration: '1.0s', usage: { inputTokens: 20000, cacheReadTokens: 10000, outputTokens: 100 } } },
+    { stepIndices: [1], chatModel: { model: 'm1', timeToFirstToken: '2.0s', streamingDuration: '2.0s', usage: { inputTokens: 4000, cacheReadTokens: 1000, outputTokens: 200 } } }
+  ];
+  global.fetch = async url => ({
+    ok: true,
+    json: async () => url.endsWith('/GetCascadeTrajectory')
+      ? { numTotalSteps: 2, numTotalGeneratorMetadata: 2, trajectory: { generatorMetadata: rows, steps: [{}, { status: 'DONE' }] } }
+      : { steps: [{}, { status: 'DONE' }] }
+  });
+  const collector = create({ quotaState: createQuotaState() }), target = {}, modules = { quotaPool: false, history: false, contextDetailed: true };
+  t.after(() => collector.stop());
+  await collector.poll(target, modules, session);
+  assert.equal(target.sessionStats.avgSpeedTps, 50);
+  assert.equal(target.sessionStats.avgTtft, 1.5);
+  assert.equal(target.recentTurns[0].isCompression, false);
+  assert.equal(target.recentTurns[1].isCompression, true);
+
+  const { analyze } = require('../src/telemetry');
+  const detailedRow = {
+    chatModel: {
+      model: 'm1',
+      chatStartMetadata: {
+        contextWindowMetadata: {
+          maxContextTokens: 100000,
+          tokenBreakdown: {
+            groups: [
+              { type: 'TOKEN_TYPE_SYSTEM_PROMPT', numTokens: 5000, children: [{ name: 'skills', numTokens: 2000 }, { name: 'user_rules', numTokens: 1200 }, { name: 'mcp_servers', numTokens: 800 }, { name: 'identity', numTokens: 1000 }] },
+              { type: 'TOKEN_TYPE_TOOLS', numTokens: 3000, children: [{ name: 'mcp_github_search', numTokens: 1800 }, { name: 'read_file', numTokens: 1200 }] },
+              { type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 6000, children: [{ name: '0: USER_INPUT', numTokens: 500 }, { name: '1: PLANNER_RESPONSE', numTokens: 2500 }, { name: '2: SYSTEM_MESSAGE', numTokens: 600 }, { name: '3: CHECKPOINT', numTokens: 900 }, { name: '4: GENERIC', numTokens: 1500 }] }
+            ]
+          }
+        }
+      }
+    }
+  };
+  const analyzed = analyze(detailedRow, [], true);
+  assert.deepEqual(analyzed.compositionDetailed.map(x => [x.label, x.tokens]), [
+    ['思考+回复', 2500], ['Skill', 2000], ['MCP 工具', 1800], ['工具结果', 1500],
+    ['用户规则', 1200], ['系统工具', 1200], ['系统提示词', 1000], ['压缩摘要', 900],
+    ['MCP 定义', 800], ['子代理/通知', 600], ['用户消息', 500]
+  ]);
+  assert.equal(analyzed.composition.system, 5000 + 600);
+  assert.equal(analyzed.composition.tools, 3000);
+});
