@@ -64,7 +64,7 @@ async function waitForCapsule(ws) {
     const state = await evaluate(ws, 2, `JSON.stringify({
       instance: !!(window[Symbol.for('agy.kit')]?.instance || window.__AGY_KIT_INSTANCE__),
       capsule: !!document.querySelector('#agy-kit-capsule-root'),
-      footer: !!(document.querySelector('.agy-composer-footer') || document.querySelector('[class*="composer-footer"]'))
+      titlebar: !!document.querySelector('[class*="@container/titlebar"] > .agy-layout-vars.justify-end')
     })`);
     const parsed = JSON.parse(state || '{}');
     if (parsed.capsule) return parsed;
@@ -73,7 +73,7 @@ async function waitForCapsule(ws) {
   return JSON.parse(await evaluate(ws, 2, `JSON.stringify({
     instance: !!(window[Symbol.for('agy.kit')]?.instance || window.__AGY_KIT_INSTANCE__),
     capsule: !!document.querySelector('#agy-kit-capsule-root'),
-    footer: !!(document.querySelector('.agy-composer-footer') || document.querySelector('[class*="composer-footer"]'))
+    titlebar: !!document.querySelector('[class*="@container/titlebar"] > .agy-layout-vars.justify-end')
   })`) || '{}');
 }
 
@@ -108,12 +108,12 @@ async function liveInject() {
       ws.close();
       if (state.capsule) {
         verified++;
-        console.log(`✅ 已注入并确认胶囊已显示: ${target.title || target.url}`);
-      } else if (state.instance && !state.footer) {
+        console.log(`✅ 已注入并确认顶部胶囊已显示: ${target.title || target.url}`);
+      } else if (state.instance && !state.titlebar) {
         pending++;
-        console.warn(`⚠️ 插件实例已启动，但页面尚无底栏，稍后会自动等待挂载: ${target.title || target.url}`);
+        console.warn(`⚠️ 插件实例已启动，但页面尚无顶部标题栏，稍后会自动等待挂载: ${target.title || target.url}`);
       } else {
-        throw new Error('插件实例已注入，但 5 秒内未发现底栏胶囊');
+        throw new Error('插件实例已注入，但 5 秒内未发现顶部胶囊');
       }
     } catch (e) {
       failed++;
@@ -122,7 +122,7 @@ async function liveInject() {
   }
 
   if (verified || pending) {
-    console.log(`✨ [agy-kit] 注入结束：${verified} 个窗口已确认显示，${pending} 个窗口等待底栏，${failed} 个窗口失败。`);
+    console.log(`✨ [agy-kit] 注入结束：${verified} 个窗口已确认显示，${pending} 个窗口等待标题栏，${failed} 个窗口失败。`);
   } else {
     console.error('❌ [agy-kit] 未有窗口确认插件运行成功。');
     process.exitCode = 1;

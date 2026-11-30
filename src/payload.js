@@ -20,7 +20,6 @@
   const inlineUndoCtor = ns.__AGY_KIT_INLINE_UNDO__ || window.__AGY_KIT_INLINE_UNDO__;
   const folderStatusCtor = ns.__AGY_KIT_FOLDER_STATUS__ || window.__AGY_KIT_FOLDER_STATUS__;
   const recentSectionCtor = ns.__AGY_KIT_RECENT_SECTION__ || window.__AGY_KIT_RECENT_SECTION__;
-  const settingsPanelCtor = ns.__AGY_KIT_SETTINGS_PANEL__ || window.__AGY_KIT_SETTINGS_PANEL__;
   const bridgeClient = () => ns.__AGY_KIT_BRIDGE_CLIENT__ || window.__AGY_KIT_BRIDGE_CLIENT__;
 
   // 卸载旧版 agy-kit 实例，避免重复挂载
@@ -37,6 +36,17 @@
   // =========================================================================
   // 4. 模块 A：Google 原生药丸双轨跑道胶囊 (100% 原生设计语言)
   // =========================================================================
+  function findTopTitlebarTarget() {
+    const direct = document.querySelector('[class*="@container/titlebar"] > .agy-layout-vars.justify-end');
+    if (direct) return direct;
+    const bars = [...document.querySelectorAll('header, div')].filter((el) => {
+      const r = el.getBoundingClientRect?.();
+      return r && r.top >= 0 && r.top <= 10 && r.height >= 28 && r.height <= 56 && r.width > window.innerWidth * 0.5 && el.children.length >= 2;
+    });
+    const bar = bars.at(-1);
+    return bar ? bar.lastElementChild : null;
+  }
+
   class CapsuleModule {
     constructor(footer) {
       this.footer = footer;
@@ -49,6 +59,9 @@
       this.wasRunning = false;
       this.lastHudPollAt = 0;
       this.hudOpen = false;
+      this.activeTab = 'live';
+      this.reports = null;
+      this.callsPanel = null;
       this.mounted = false;
       this.lastModel = null;
       this.onOutside = e => {
@@ -73,7 +86,7 @@
       };
       this.onUserSubmit = e => {
         if (!this.mounted) return;
-        const box = this.footer.closest('[data-testid="agent-input-box"]') || this.footer.parentElement;
+        const box = e.target?.closest?.('[data-testid="agent-input-box"]');
         if (!box || !box.contains(e.target)) return;
         if (e.type === 'click') {
           if (e.target.closest?.('button[aria-label="Send message"]')) this.wakeUp(12000);
@@ -81,6 +94,10 @@
           this.wakeUp(12000);
         }
       };
+    }
+
+    resolveScopeEl() {
+      return document.querySelector('[data-testid="agent-input-box"]') || document.body;
     }
 
     clearPollTimer() {
@@ -154,7 +171,8 @@
           }
         });
       }
-      const currentModel = insightsApi.resolveModel(this.footer);
+      const scopeEl = this.resolveScopeEl();
+      const currentModel = insightsApi.resolveModel(scopeEl);
       if (currentModel !== this.lastModel) {
         this.lastModel = currentModel;
         this.collector?.reanalyze(this.telemetry, store.config.modules, currentModel);
@@ -164,12 +182,13 @@
     }
 
     pollTelemetry({ forceQuota = false, refreshQuota = true } = {}) {
-      const currentModel = insightsApi.resolveModel(this.footer);
+      const scopeEl = this.resolveScopeEl();
+      const currentModel = insightsApi.resolveModel(scopeEl);
       this.lastModel = currentModel;
       return this.collector.poll(
         this.telemetry,
         store.config.modules,
-        insightsApi.resolveSession(this.footer),
+        insightsApi.resolveSession(scopeEl),
         currentModel,
         forceQuota,
         { refreshQuota }
@@ -196,7 +215,7 @@
           this.schedulePoll(2000 + Math.random() * 1500);
         }
       });
-      const composerScope = this.footer.closest('[data-testid="agent-input-box"]') || this.footer;
+      const composerScope = document.querySelector('[data-testid="agent-input-box"]') || document.body;
       this.composerObserver = new MutationObserver(() => {
         if (this.composerDebounce) return;
         this.composerDebounce = setTimeout(() => {
@@ -226,6 +245,10 @@
       const root = this.root;
       if (root) root.remove();
       this.root = null;
+      this.reports?.destroy();
+      this.reports = null;
+      this.callsPanel?.destroy();
+      this.callsPanel = null;
       this.hud?.remove();
       this.hud = null;
       this.hideHUD();
@@ -248,23 +271,7 @@
         this.root = root;
         root.className = 'relative flex items-center shrink-0 border-none bg-transparent p-0 rounded-full';
 
-        // 优先挂载在模型选择器右侧，完美并列对齐原生药丸
-        const modelBtn = footer.querySelector('button[data-testid="model-selector-trigger"]');
-        const turboBtn = Array.from(footer.querySelectorAll('button')).find(b => 
-          (b.getAttribute('aria-label') || '').includes('Turbo') || 
-          (b.getAttribute('title') || '').includes('Turbo') ||
-          b.innerText.includes('极速') ||
-          b.innerText.includes('Turbo')
-        );
-
-        if (turboBtn && turboBtn.parentElement) {
-          turboBtn.parentElement.insertBefore(root, turboBtn);
-        } else if (modelBtn && modelBtn.closest('.flex')) {
-          const modelContainer = modelBtn.closest('.flex');
-          modelContainer.parentElement.appendChild(root);
-        } else {
-          footer.appendChild(root);
-        }
+        this.footer.insertBefore(root, this.footer.firstChild);
 
         // 与模型、模式选择器保持一致：仅点击开关面板。
         root.addEventListener('click', (e) => {
@@ -291,37 +298,58 @@
         : '宿主未提供配额数据';
       const kVal = hasContextData ? (this.telemetry.tokensUsed / 1000).toFixed(1) : '--';
       const escAttr = v => String(v ?? '').replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+      const ctxColor = percent >= 85 ? '#f43f5e' : (percent >= 60 ? '#f59e0b' : '#10b981');
+      const tpsVal = this.telemetry.speedTps > 0 ? `${this.telemetry.liveEstimate ? '≈' : ''}${this.telemetry.speedTps}` : '--';
+      const ttftVal = Number.isFinite(this.telemetry.timing?.ttft) ? `${this.telemetry.timing.ttft}s` : null;
 
-      // 严格对标 Google 原生药丸按钮设计语言：
-      // - 全圆角: rounded-full (9999px)
-      // - 高度: h-7 (28px)
-      // - 字体: text-xs, text-secondary-foreground
-      // - 背景: 默认透明，hover 为原生 hover:bg-secondary
+      const ringR = 5;
+      const ringC = +(2 * Math.PI * ringR).toFixed(2);
+      const ringOffset = +(ringC * (1 - quotaPercent / 100)).toFixed(2);
+      const showQuota = store.config.modules.quotaPool && this.telemetry.quotaReady;
+      const ctxPillBg = percent >= 85
+        ? 'rgba(244,63,94,.14)'
+        : (percent >= 60 ? 'rgba(245,158,11,.14)' : 'rgba(16,185,129,.14)');
+      const dotColor = this.telemetry.running
+        ? '#10b981'
+        : (this.telemetry.speedTps > 0 ? '#10b981' : 'rgba(120,120,128,.45)');
       const view = `
-        <div class="agy-kit-capsule notranslate flex cursor-pointer items-center h-7 gap-1.5 rounded-full px-2.5 text-xs text-secondary-foreground select-none outline-none hover:bg-secondary transition-colors shrink-0 whitespace-nowrap">
-          <!-- 实时生成速率 -->
-          <span class="flex items-center gap-1 font-mono text-xs text-muted-foreground">
-            <span class="text-amber-500 ${this.telemetry.speedTps > 0 ? 'agy-kit-pulse-dot' : ''}" style="font-size:0.91em">⚡</span>
-            <span class="tabular-nums font-normal text-foreground/85">${this.telemetry.speedTps > 0 ? `${this.telemetry.liveEstimate ? '≈' : ''}${this.telemetry.speedTps}` : '--'}</span>
-            <span class="opacity-60" style="font-size:0.85em">tok/s</span>
+        <div class="agy-kit-capsule agy-kit-capsule-top notranslate flex cursor-pointer items-center gap-2 rounded-full text-xs select-none outline-none shrink-0 whitespace-nowrap" title="${escAttr(this.telemetry.modelName)} · 点击展开监控详情">
+          <span class="flex items-center gap-1 font-mono" title="最近一轮生成速率">
+            <span class="rounded-full shrink-0 ${this.telemetry.running ? 'agy-kit-pulse-dot' : ''}" style="width:6px;height:6px;background:${dotColor};"></span>
+            <span class="tabular-nums font-semibold" style="color:var(--foreground);font-size:0.75rem">${tpsVal}</span>
+            <span style="color:var(--muted-foreground, #71717a);font-size:0.65rem">t/s</span>
           </span>
-
-          <!-- Google 原生药丸双轨跑道进度条 (显式抗对比度凹槽与平滑圆角) -->
-          <div class="shrink-0" style="display:flex;flex-direction:column;gap:2px;margin:0 2px;width:44px;">
-            <!-- 上轨：Context 占用跑道 -->
-            <div class="rounded-full overflow-hidden relative" style="width:100%;height:3px;background:rgba(120,120,128,.2);" title="${hasContextData ? `上下文占用率: ${percent}%` : '等待宿主上下文数据'}">
-              <div class="rounded-full" style="width:${percent}%;height:100%;background-color:${percent >= 85 ? '#f43f5e' : (percent >= 60 ? '#f59e0b' : '#10b981')};transition:width 300ms;"></div>
-            </div>
-            <!-- 下轨：配额剩余跑道 -->
-            <div class="rounded-full overflow-hidden relative" style="width:100%;height:3px;background:rgba(120,120,128,.2);" title="${quotaTitle}">
-              <div class="rounded-full" style="width:${quotaPercent}%;height:100%;background-color:${quotaColor};transition:width 300ms;"></div>
-            </div>
-          </div>
-
-          <!-- 极简等宽 Token 数值 -->
-          <span class="font-mono text-xs tabular-nums font-normal text-secondary-foreground">
-            ${hasContextData ? `${kVal}k <span class="opacity-65" style="font-size:0.91em">(${percent}%)</span>${this.telemetry.error ? `<span class="text-rose-500 ml-1" title="${escAttr(this.telemetry.error)}">!</span>` : ''}` : (escAttr(this.telemetry.error) || '新对话 · 尚未生成')}
+          ${ttftVal ? `
+          <span class="agy-kit-top-sep"></span>
+          <span class="flex items-center gap-1 font-mono" title="首字延迟 (TTFT)">
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" class="shrink-0" style="color:var(--muted-foreground, #71717a)">
+              <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M8 4.8V8.2L10.3 9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span class="tabular-nums font-medium" style="color:var(--foreground);font-size:0.75rem">${ttftVal}</span>
+          </span>` : ''}
+          <span class="agy-kit-top-sep"></span>
+          <span class="flex items-center gap-1.5 font-mono" title="${hasContextData ? `上下文占用: ${kVal}K (${percent}%)` : '等待宿主上下文数据'}">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" class="shrink-0" style="color:${ctxColor}">
+              <path d="M8 2L14 5.5L8 9L2 5.5L8 2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+              <path d="M2 8.5L8 12L14 8.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M2 11.5L8 15L14 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            ${hasContextData ? `
+            <span class="tabular-nums font-medium" style="color:var(--foreground);font-size:0.75rem">${kVal}k</span>
+            <span class="tabular-nums font-medium rounded-full px-1.5" style="background:${ctxPillBg};color:${ctxColor};font-size:0.65rem;line-height:1.45">${percent}%</span>
+            ` : `<span style="color:var(--muted-foreground, #71717a);font-size:0.7rem">--</span>`}
           </span>
+          ${showQuota ? `
+          <span class="agy-kit-top-sep"></span>
+          <span class="flex items-center gap-1 font-mono" title="${escAttr(quotaTitle)}">
+            <svg width="13" height="13" viewBox="0 0 14 14" class="shrink-0" style="transform:rotate(-90deg)">
+              <circle cx="7" cy="7" r="${ringR}" fill="none" stroke="rgba(120,120,128,.22)" stroke-width="2"></circle>
+              ${quotaPercent > 0 ? `<circle cx="7" cy="7" r="${ringR}" fill="none" stroke="${quotaColor}" stroke-width="2" stroke-linecap="round" stroke-dasharray="${ringC}" stroke-dashoffset="${ringOffset}"></circle>` : ''}
+            </svg>
+            <span class="tabular-nums font-semibold" style="color:${quotaPercent <= 50 ? quotaColor : 'var(--foreground)'};font-size:0.75rem">${Math.round(quotaPercent)}%</span>
+          </span>` : ''}
+          ${this.telemetry.error && hasContextData ? `<span class="text-rose-500 font-semibold" title="${escAttr(this.telemetry.error)}">!</span>` : ''}
         </div>
       `;
 
@@ -338,13 +366,13 @@
     }
 
     showHUD(anchorEl) {
-      if (!anchorEl || !store.config.modules.capsule) return;
+      if (!anchorEl) return;
       let hud = this.hud;
       if (!hud) {
         hud = document.createElement('div');
         hud.id = `agy-kit-hud-popover-${this.serial}`;
         this.hud = hud;
-        hud.className = 'agy-kit-hud-popover fixed z-[9999] w-[372px] bg-background/95 text-foreground p-4 text-xs font-sans';
+        hud.className = 'agy-kit-hud-popover fixed z-[9999] bg-background/95 text-foreground p-4 text-xs font-sans';
 
         hud.setAttribute('role', 'dialog');
         hud.setAttribute('aria-label', '上下文与配额详情');
@@ -352,9 +380,15 @@
         document.body.appendChild(hud);
       }
 
+      const hudW = Math.min(460, Math.max(320, (window.innerWidth || 1200) - 32));
+      hud.style.width = `${hudW}px`;
+      hud.style.minWidth = `${hudW}px`;
+      hud.style.maxWidth = 'calc(100vw - 32px)';
       const rect = anchorEl.getBoundingClientRect();
-      hud.style.left = `${Math.max(16, Math.min(window.innerWidth - 388, rect.left + rect.width / 2 - 186))}px`;
-      hud.style.bottom = `${window.innerHeight - rect.top + 8}px`;
+      hud.dataset.placement = 'bottom';
+      hud.style.bottom = '';
+      hud.style.top = `${Math.round(rect.bottom + 8)}px`;
+      hud.style.left = `${Math.max(16, Math.min(window.innerWidth - hudW - 16, rect.right - hudW))}px`;
       hud.style.display = 'block';
       this.hudOpen = true;
       anchorEl.setAttribute('aria-expanded', 'true');
@@ -375,6 +409,7 @@
     hideHUD() {
       const hud = this.hud;
       if (hud) hud.style.display = 'none';
+      this.reports?.suspend();
       this.hudOpen = false;
       this.root?.setAttribute('aria-expanded', 'false');
     }
@@ -406,58 +441,176 @@
       const pResp = ((c.response / barBase) * 100).toFixed(1);
       const pResults = ((c.toolResults / barBase) * 100).toFixed(1);
 
-      const categoryColors = { system: '#a855f7', tools: '#3b82f6', user: '#10b981', response: '#f97316', results: '#f43f5e', other: 'var(--muted-foreground, #71717a)' };
+      const categoryColors = { results: '#10b981', response: '#3b82f6', tools: '#f59e0b', system: '#8b5cf6', user: '#06b6d4', other: 'var(--muted-foreground, #71717a)' };
       const sourceTip = '发送前本地分词估算，分类比例均以宿主上下文预算为分母；思考含在回复中';
       const sourceExpanded = hud.querySelector('details')?.open || false;
+      const fmtTok = (n) => {
+        if (!Number.isFinite(n)) return '--';
+        if (n >= 1e6) return `${(n / 1e6).toFixed(2).replace(/\.?0+$/, '')}M`;
+        if (n >= 1e3) return `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K`;
+        return String(Math.round(n));
+      };
+      const tStats = this.telemetry.turnStats || {};
+      const sStats = this.telemetry.sessionStats || {};
+      const speedMain = this.telemetry.speedTps > 0
+        ? `${this.telemetry.liveEstimate ? '≈' : ''}${this.telemetry.speedTps}<span class="font-normal text-muted-foreground" style="font-size:0.7rem;margin-left:1px">/s</span>`
+        : (this.telemetry.liveEstimate ? '估算中' : '--');
+      const ttftMain = Number.isFinite(this.telemetry.timing?.ttft) ? `${this.telemetry.timing.ttft}<span class="font-normal text-muted-foreground" style="font-size:0.7rem;margin-left:1px">s</span>` : '--';
+      const ttftTitle = Number.isFinite(this.telemetry.durationSec)
+        ? `首字延迟 (TTFT) · 本轮总耗时 ${this.telemetry.durationSec}s${Number.isFinite(sStats.avgTtft) ? ` · 会话平均 ${sStats.avgTtft}s` : ''}`
+        : `首字延迟 (TTFT)${Number.isFinite(sStats.avgTtft) ? ` · 会话平均 ${sStats.avgTtft}s` : ''}`;
+      const cacheMain = c.cacheHitRatio || '未上报';
+      const cacheTitle = Number.isFinite(tStats.cacheReadTokens) ? `Prompt 缓存命中率 · 本轮命中 ${fmtTok(tStats.cacheReadTokens)}` : 'Prompt 缓存命中率';
+      const sessionMain = sStats.totalTokens > 0 ? fmtTok(sStats.totalTokens) : (hasUsage ? fmtTok(totalUsed) : '--');
+      const sessionTitle = sStats.turns > 0
+        ? `当前会话累计 · 共 ${sStats.turns} 轮${Number.isFinite(tStats.outputTokens) ? ` · 本轮输出 ${fmtTok(tStats.outputTokens)}` : ''}`
+        : '当前会话累计消耗 Token';
+      const speedTitle = this.telemetry.liveEstimate
+        ? '当前生成中端到端实时估算速度（含等待首字耗时）'
+        : `端到端平均速度（总耗时 ${this.telemetry.durationSec || '--'}s，含等待与思考）${Number.isFinite(this.telemetry.streamSpeedTps) ? ` · 回复流式速率约 ${this.telemetry.streamSpeedTps} tok/s（不含思考）` : ''}${Number.isFinite(sStats.avgSpeedTps) ? ` · 会话均速 ${sStats.avgSpeedTps} t/s` : ''}`;
+      const ctxItems = [
+        { label: '工具结果', val: c.toolResults, pct: pResults, color: categoryColors.results, title: `工具结果: ${c.toolResults} (${pResults}%)` },
+        { label: '思考+回复', val: c.response, pct: pResp, color: categoryColors.response, title: `思考+回复: ${c.response} (${pResp}%)` },
+        { label: '工具定义', val: c.tools, pct: pTools, color: categoryColors.tools, title: `工具定义: ${c.tools} (${pTools}%)` },
+        { label: '系统规则', val: c.system, pct: pSys, color: categoryColors.system, title: `系统规则: ${c.system} (${pSys}%)` },
+        { label: '用户消息', val: c.user, pct: pUser, color: categoryColors.user, title: `用户消息: ${c.user} (${pUser}%)` }
+      ];
+      const detailedList = Array.isArray(this.telemetry.compositionDetailed) && this.telemetry.compositionDetailed.length
+        ? this.telemetry.compositionDetailed.map(d => {
+            const pct = ((d.tokens / barBase) * 100).toFixed(1);
+            return { label: d.label, val: d.tokens, pct, color: d.color, title: `${d.label}: ${d.tokens} (${pct}%)` };
+          })
+        : null;
+      const sortedCtx = detailedList || [...ctxItems].sort((a, b) => b.val - a.val);
+      const matchedPool = this.telemetry.quota?.matchedGroup
+        ? (/argon/i.test(this.telemetry.quota.matchedGroup) ? 'Argon' : (/claude|gpt/i.test(this.telemetry.quota.matchedGroup) ? 'Claude & GPT' : 'Gemini'))
+        : '';
+
+      const escHtml = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+      const activeModelLabel = this.telemetry.modelName ? escHtml(this.telemetry.modelName) : '';
+      const poolTip = matchedPool
+        ? `${activeModelLabel ? `${activeModelLabel} · ` : ''}所属配额池：${matchedPool}`
+        : activeModelLabel;
+
       hud.style.maxHeight = 'min(650px, 75vh)';
       hud.style.overflowY = 'auto';
-      hud.innerHTML = `
-        <!-- 头部 -->
-        <div class="flex items-center justify-between gap-3 pb-2.5 border-b border-border/40">
-          <div class="flex items-center gap-1.5 min-w-0">
-            <span class="font-semibold text-sm shrink-0" style="color:var(--warning, #f59e0b)">✦</span>
-            <span class="font-semibold text-foreground text-xs truncate" title="${String(this.telemetry.modelName).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)}">${String(this.telemetry.modelName).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)}</span>
+      let shell = hud.querySelector('[data-agy-hud-shell]');
+      if (!shell) {
+        hud.innerHTML = `<div data-agy-hud-shell class="flex flex-col gap-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="font-semibold text-sm shrink-0" style="color:var(--primary, var(--cta, #007acc))">✦</span>
+              <span data-agy-hud-title class="font-semibold text-foreground text-xs tracking-wide truncate">AGY-KIT</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span data-agy-hud-status class="agy-kit-status-pill"></span>
+              <button type="button" data-agy-hud-refresh class="agy-kit-icon-btn" title="立即刷新监控与配额" aria-label="刷新监控数据">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.6h-2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </div>
           </div>
-          <span class="text-muted-foreground/70 font-medium shrink-0 tracking-wide" style="font-size:0.625rem">AGY-KIT</span>
+          <div role="tablist" aria-label="AGY-KIT 监控标签" class="agy-kit-hud-tabs">
+            <button type="button" role="tab" data-agy-hud-tab="live" aria-selected="true" class="agy-kit-hud-tab">实时监控</button>
+            <button type="button" role="tab" data-agy-hud-tab="calls" aria-selected="false" class="agy-kit-hud-tab">调用明细</button>
+            <button type="button" role="tab" data-agy-hud-tab="usage" aria-selected="false" class="agy-kit-hud-tab">用量统计</button>
+            <button type="button" role="tab" data-agy-hud-tab="settings" aria-selected="false" class="agy-kit-hud-tab">偏好设置</button>
+          </div>
+          <div data-agy-hud-pane="live" class="flex flex-col gap-2.5"></div>
+          <div data-agy-hud-pane="calls" class="flex flex-col gap-2.5" hidden></div>
+          <div data-agy-hud-pane="usage" class="agy-kit-hud-reports" hidden></div>
+          <div data-agy-hud-pane="settings" class="flex flex-col gap-2.5" hidden></div>
+        </div>`;
+        shell = hud.querySelector('[data-agy-hud-shell]');
+        for (const tabBtn of hud.querySelectorAll('[data-agy-hud-tab]')) {
+          tabBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.selectHUDTab(tabBtn.dataset.agyHudTab);
+          });
+        }
+        const refreshBtn = hud.querySelector('[data-agy-hud-refresh]');
+        if (refreshBtn) {
+          refreshBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.refreshHUD();
+          });
+        }
+      }
+      this.updateHudStatus();
+      const livePane = hud.querySelector('[data-agy-hud-pane="live"]');
+      const liveExpanded = (livePane || hud).querySelector('details')?.open || false;
+      const liveHtml = `
+        <!-- 4 列居中核心指标方块 -->
+        <div class="agy-kit-kpi-grid" data-agy-kpi-grid>
+          <div class="agy-kit-kpi-card" title="${speedTitle}">
+            <span class="text-muted-foreground truncate" style="font-size:0.65rem">输出速度</span>
+            <span class="font-mono font-semibold text-foreground tabular-nums whitespace-nowrap" style="font-size:1.125rem;line-height:1.25">${speedMain}</span>
+          </div>
+          <div class="agy-kit-kpi-card" title="${ttftTitle}">
+            <span class="text-muted-foreground truncate" style="font-size:0.65rem">首字延迟</span>
+            <span class="font-mono font-semibold text-foreground tabular-nums whitespace-nowrap" style="font-size:1.125rem;line-height:1.25">${ttftMain}</span>
+          </div>
+          <div class="agy-kit-kpi-card" title="${cacheTitle}">
+            <span class="text-muted-foreground truncate" style="font-size:0.65rem">缓存命中</span>
+            <span class="font-mono font-semibold tabular-nums whitespace-nowrap" style="font-size:1.125rem;line-height:1.25;color:var(--success, #10b981)">${cacheMain}</span>
+          </div>
+          <div class="agy-kit-kpi-card" title="${sessionTitle}">
+            <span class="text-muted-foreground truncate" style="font-size:0.65rem">会话累计</span>
+            <span class="font-mono font-semibold text-foreground tabular-nums whitespace-nowrap" style="font-size:1.125rem;line-height:1.25">${sessionMain}</span>
+          </div>
         </div>
 
-        <!-- 五色堆叠上下文构成 -->
-        <div data-agy-module="contextDetailed" class="py-3 border-b border-border/40 flex flex-col gap-2">
+        <!-- 上下文窗口卡片（分段胶囊条 + 2 列图文清单） -->
+        <div data-agy-module="contextDetailed" class="agy-kit-section-card">
           <div class="flex justify-between items-center text-xs gap-2">
-            <span class="text-muted-foreground font-medium">上下文构成 · 估算</span>
-            <span class="font-mono text-foreground font-medium tabular-nums shrink-0" title="${sourceTip}">
-              ${(breakdownSum / 1000).toFixed(1)}K${hasBudget ? ` / ${(budget / 1000).toFixed(0)}K <span class="text-muted-foreground font-normal">(${percent}%)</span>` : (this.telemetry.compositionReady || hasUsage ? ' · 预算未上报' : '')}
+            <span class="text-foreground font-medium">上下文构成 · 估算</span>
+            <span class="font-mono text-muted-foreground tabular-nums shrink-0" title="${sourceTip}">
+              ${(breakdownSum / 1000).toFixed(1)}K${hasBudget ? ` / ${(budget / 1000).toFixed(0)}K (${percent}%)` : (this.telemetry.compositionReady || hasUsage ? ' · 预算未上报' : '')}
             </span>
           </div>
-          ${this.telemetry.compositionReady || hasUsage ? `<div class="text-muted-foreground/70" style="font-size:0.625rem">${this.telemetry.source === '最近一轮实际用量' ? '最近一轮实际用量（含输出）' : '宿主上下文估算'}：${hasUsage ? `${(totalUsed / 1000).toFixed(1)}K` : '未上报'}</div>` : ''}
 
-          <!-- 五色上下文堆叠条 + 右侧 15% 斜纹压缩缓冲带 -->
-          <div style="position:relative;height:9px;display:${this.telemetry.compositionReady && !hasBudget ? 'none' : 'flex'};background:var(--secondary,rgba(120,120,128,.2));border-radius:5px;overflow:hidden" class="w-full overflow-hidden flex relative" title="估算分类占宿主上下文预算的比例">
-            ${this.telemetry.compositionReady ? `
-            <div style="width: ${pSys}%; background: ${categoryColors.system}; height: 9px; flex-shrink: 0;" class="transition-all" title="系统规则: ${c.system} (${pSys}%)"></div>
-            <div style="width: ${pTools}%; background: ${categoryColors.tools}; height: 9px; flex-shrink: 0;" class="transition-all" title="工具定义: ${c.tools} (${pTools}%)"></div>
-            <div style="width: ${pUser}%; background: ${categoryColors.user}; height: 9px; flex-shrink: 0;" class="transition-all" title="用户消息: ${c.user} (${pUser}%)"></div>
-            <div style="width: ${pResp}%; background: ${categoryColors.response}; height: 9px; flex-shrink: 0;" class="transition-all" title="思考+回复: ${c.response} (${pResp}%)"></div>
-            <div style="width: ${pResults}%; background: ${categoryColors.results}; height: 9px; flex-shrink: 0;" class="transition-all" title="工具结果: ${c.toolResults} (${pResults}%)"></div>` : ''}
-            <!-- 85% 到 100% 斜纹参考缓冲带 -->
+          <!-- 分段胶囊进度条（圆角段落 + 2px 间隙 + 85% 缓冲带） -->
+          <div style="position:relative;height:7px;display:${this.telemetry.compositionReady && !hasBudget ? 'none' : 'flex'};gap:2px;background:var(--secondary,rgba(120,120,128,.2));border-radius:9999px;overflow:hidden" class="w-full" title="估算分类占宿主上下文预算的比例">
+            ${this.telemetry.compositionReady ? sortedCtx.filter(it => Number(it.pct) > 0).map(it =>
+              `<div style="width:${it.pct}%;background:${it.color};height:7px;border-radius:9999px;flex-shrink:0;" class="transition-all" title="${it.title}"></div>`
+            ).join('') : ''}
             <div style="position:absolute;top:0;bottom:0;left:85%;right:0;background:repeating-linear-gradient(45deg,rgba(245,158,11,.22) 0 4px,transparent 4px 8px);border-left:1.5px solid rgba(245,158,11,.75);z-index:10;pointer-events:auto" title="85% 上下文参考缓冲带，不代表宿主强制压缩阈值"></div>
           </div>
 
           ${this.telemetry.compositionReady ? `
-          <!-- 五色细项清单 + 缓存命中率（3×2 网格对齐） -->
-          <div class="grid grid-cols-3 gap-y-1.5 gap-x-2 pt-1 text-muted-foreground font-mono" style="font-size:0.625rem">
-            <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-[2px] shrink-0" style="background:${categoryColors.system}"></span>系统: ${(c.system / 1000).toFixed(1)}k</span>
-            <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-[2px] shrink-0" style="background:${categoryColors.tools}"></span>工具: ${(c.tools / 1000).toFixed(1)}k</span>
-            <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-[2px] shrink-0" style="background:${categoryColors.user}"></span>用户: ${(c.user / 1000).toFixed(1)}k</span>
-            <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-[2px] shrink-0" style="background:${categoryColors.response}"></span>思考+回复: ${(c.response / 1000).toFixed(1)}k</span>
-            <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-[2px] shrink-0" style="background:${categoryColors.results}"></span>结果: ${(c.toolResults / 1000).toFixed(1)}k</span>
-            <span class="flex items-center gap-1.5 font-medium whitespace-nowrap" style="color:var(--success, #10b981)" title="Prompt 缓存命中率"><span class="w-2 h-2 rounded-full shrink-0" style="background:var(--success, #10b981)"></span>缓存命中: ${c.cacheHitRatio}</span>
-          </div>` : ''}
+          <div class="grid grid-cols-2 gap-y-1.5 gap-x-4 pt-0.5 font-mono" style="font-size:0.6875rem">
+            ${sortedCtx.map(it => `
+              <div class="flex items-center justify-between gap-2 min-w-0" title="${it.title}">
+                <span class="flex items-center gap-1.5 min-w-0 text-muted-foreground">
+                  <span class="w-2 h-2 rounded-[2px] shrink-0" style="background:${it.color}"></span>
+                  <span class="truncate font-sans">${it.label}</span>
+                </span>
+                <span class="tabular-nums text-foreground/90 shrink-0">${fmtTok(it.val)}</span>
+              </div>
+            `).join('')}
+            <div class="flex items-center justify-between gap-2 min-w-0" title="Prompt 缓存命中率">
+              <span class="flex items-center gap-1.5 min-w-0" style="color:var(--success, #10b981)">
+                <span class="w-2 h-2 rounded-full shrink-0" style="background:var(--success, #10b981)"></span>
+                <span class="truncate font-sans">缓存命中</span>
+              </span>
+              <span class="tabular-nums shrink-0" style="color:var(--success, #10b981)">${c.cacheHitRatio}</span>
+            </div>
+          </div>` : (hasUsage ? `<div class="text-muted-foreground/75 font-mono" style="font-size:0.625rem">最近一轮实际用量（含输出）：${(totalUsed / 1000).toFixed(1)}K</div>` : '')}
         </div>
 
-        <!-- 模型配额池：默认同心双圆环，可选按时间窗口聚合进度条 -->
-        <div data-agy-module="quotaPool" class="pt-2.5 pb-3.5 border-b border-border/40">
-          ${quotaPanelApi.render(this.telemetry, store.config.quotaDisplay || 'ring')}
+        <!-- 可用额度卡片 -->
+        <div data-agy-module="quotaPool" class="agy-kit-section-card">
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <span class="text-foreground font-medium shrink-0">可用额度</span>
+            ${(activeModelLabel || matchedPool) ? `
+            <span data-agy-active-model class="flex items-center gap-1 min-w-0 justify-end" title="${poolTip}" style="max-width:72%">
+              ${activeModelLabel ? `<span class="shrink-0" style="color:var(--warning, #f59e0b);font-size:0.75rem">✦</span><span class="text-muted-foreground font-medium truncate" style="font-size:0.6875rem">${activeModelLabel}</span>` : `<span class="text-muted-foreground truncate" style="font-size:0.6875rem">${matchedPool}</span>`}
+            </span>` : ''}
+          </div>
+          ${this.telemetry.quotaReady
+            ? quotaPanelApi.render(this.telemetry, store.config.quotaDisplay || 'ring')
+            : '<div class="text-muted-foreground" style="font-size:0.6875rem">当前模型未上报配额</div>'}
         </div>
 
         ${this.telemetry.error && this.telemetry.error !== '配额耗尽' ? `<p class="text-rose-500 pt-2 pb-1 text-xs font-medium">${this.telemetry.error.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)}</p>` : ''}
@@ -470,7 +623,7 @@
           const blocks = [...items, ...(other?.tokens > 0 ? [other] : [])].filter(b => b.tokens > 0);
           const totalMap = blocks.reduce((s, x) => s + x.tokens, 0) || 1;
           const topShare = Math.min(100, (items.reduce((s, x) => s + x.tokens, 0) / totalMap) * 100).toFixed(0);
-          const W = 340, H = 118;
+          const W = 428, H = 128;
           const laid = insightsApi?.squarify ? insightsApi.squarify(blocks, W, H) : [];
           return `
             <details class="border-b border-border/40 pb-2">
@@ -501,23 +654,184 @@
             </details>
           `;
         })() : ''}
-        <!-- 流式性能 -->
-        <div class="pt-2.5 flex justify-between items-center text-xs text-muted-foreground">
-          <span title="最近一轮首字延迟 (TTFT)">首字延迟: <strong class="text-foreground font-mono font-medium">${Number.isFinite(this.telemetry.timing.ttft) ? `${this.telemetry.timing.ttft}s` : '--'}</strong></span>
-          <span title="${this.telemetry.liveEstimate ? '当前生成中端到端实时估算速度（含等待首字耗时）' : `端到端平均速度（总耗时 ${this.telemetry.durationSec || '--'}s，含等待与思考）${Number.isFinite(this.telemetry.streamSpeedTps) ? ` · 回复流式速率约 ${this.telemetry.streamSpeedTps} tok/s（不含思考）` : ''}`}">${this.telemetry.liveEstimate ? '估算' : '平均'}速度: <strong class="text-foreground font-mono font-medium">${this.telemetry.speedTps > 0 ? `${this.telemetry.liveEstimate ? '≈' : ''}${this.telemetry.speedTps} tok/s` : (this.telemetry.liveEstimate ? '估算中...' : '-- tok/s')}</strong></span>
-        </div>
       `;
 
-      const sourceDetails = hud.querySelector('details');
-      if (sourceDetails) sourceDetails.open = sourceExpanded;
-      hud.querySelectorAll('[data-agy-module]').forEach(section => {
+      if (!livePane) {
+        hud.innerHTML = `<div class="flex flex-col gap-2.5">${liveHtml}</div>`;
+      } else {
+        livePane.innerHTML = liveHtml;
+      }
+      const targetScope = livePane || hud;
+      const sourceDetails = targetScope.querySelector('details');
+      if (sourceDetails) sourceDetails.open = liveExpanded || sourceExpanded;
+      targetScope.querySelectorAll('[data-agy-module]').forEach(section => {
         section.hidden = !store.config.modules[section.dataset.agyModule];
       });
-      const quotaSection = hud.querySelector('[data-agy-module="quotaPool"]');
-      if (quotaSection && !this.telemetry.quotaReady) {
-        quotaSection.textContent = '当前模型未上报配额';
+      if (livePane) {
+        this.renderHUDSettings();
+        if (this.activeTab === 'calls') {
+          this.callsPanel?.update(this.telemetry.recentTurns, this.telemetry.sessionStats);
+        }
+        this.selectHUDTab(this.activeTab || 'live');
       }
+    }
 
+    selectHUDTab(tab) {
+      const nextTab = ['live', 'usage', 'calls', 'settings'].includes(tab) ? tab : 'live';
+      this.activeTab = nextTab;
+      const hud = this.hud;
+      if (!hud) return;
+      for (const btn of hud.querySelectorAll('[data-agy-hud-tab]')) {
+        btn.setAttribute('aria-selected', String(btn.dataset.agyHudTab === nextTab));
+      }
+      for (const pane of hud.querySelectorAll('[data-agy-hud-pane]')) {
+        pane.hidden = pane.dataset.agyHudPane !== nextTab;
+      }
+      const usagePane = hud.querySelector('[data-agy-hud-pane="usage"]');
+      if (nextTab === 'usage' && usagePane) {
+        const ReportsCtor = ns.__AGY_KIT_REPORTS_PANEL__ || window.__AGY_KIT_REPORTS_PANEL__;
+        if (!this.reports && ReportsCtor) {
+          this.reports = new ReportsCtor(usagePane);
+          this.reports.mount();
+        }
+        this.reports?.setModules(store.config.modules);
+        this.reports?.show('usage');
+      } else {
+        this.reports?.suspend();
+      }
+      const callsPane = hud.querySelector('[data-agy-hud-pane="calls"]');
+      if (nextTab === 'calls' && callsPane) {
+        const CallsCtor = ns.__AGY_KIT_CALLS_PANEL__ || window.__AGY_KIT_CALLS_PANEL__;
+        if (!this.callsPanel && CallsCtor) {
+          this.callsPanel = new CallsCtor(callsPane);
+        }
+        this.callsPanel?.update(this.telemetry.recentTurns, this.telemetry.sessionStats);
+      }
+      if (nextTab === 'settings') this.renderHUDSettings();
+    }
+
+    updateHudStatus() {
+      const statusEl = this.hud?.querySelector('[data-agy-hud-status]');
+      if (!statusEl) return;
+      const t = this.telemetry;
+      let label = '监控中';
+      let tone = 'var(--success, #10b981)';
+      let pulse = false;
+      let tip = '本地只读 RPC 实时监控已连接';
+      let neutralBg = true;
+      if (t.running) {
+        label = '生成中';
+        pulse = true;
+        neutralBg = false;
+        tip = '模型正在流式输出，高频采样中';
+      } else if (t.retryAt > Date.now()) {
+        label = '冷却中';
+        tone = 'var(--warning, #f59e0b)';
+        neutralBg = false;
+        tip = `接口限流保护，约 ${Math.max(1, Math.ceil((t.retryAt - Date.now()) / 1000))} 秒后恢复`;
+      } else if (t.error && t.error !== '配额耗尽') {
+        label = '异常';
+        tone = 'var(--destructive, #ef4444)';
+        neutralBg = false;
+        tip = String(t.error);
+      } else if (t.error === '配额耗尽') {
+        label = '配额已尽';
+        tone = 'var(--warning, #f59e0b)';
+        neutralBg = false;
+        tip = '当前配额已耗尽，等待额度恢复';
+      } else if (t.archiveError) {
+        label = '归档待重试';
+        tone = 'var(--warning, #f59e0b)';
+        tip = '用量归档暂未落盘，稍后自动重试';
+      }
+      statusEl.title = tip;
+      statusEl.style.color = neutralBg ? 'var(--foreground)' : tone;
+      statusEl.style.background = neutralBg
+        ? 'color-mix(in srgb, var(--secondary, rgba(120,120,128,.14)) 65%, transparent)'
+        : `color-mix(in srgb, ${tone} 13%, transparent)`;
+      statusEl.style.borderColor = neutralBg
+        ? 'color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 70%, transparent)'
+        : `color-mix(in srgb, ${tone} 35%, transparent)`;
+      statusEl.innerHTML = `<span class="rounded-full shrink-0 ${pulse ? 'agy-kit-pulse-dot' : ''}" style="width:6px;height:6px;background:${tone}"></span><span>${label}</span>`;
+    }
+
+    async refreshHUD() {
+      if (this.refreshing) return;
+      this.refreshing = true;
+      const btn = this.hud?.querySelector('[data-agy-hud-refresh]');
+      const svg = btn?.querySelector?.('svg');
+      if (btn) btn.disabled = true;
+      svg?.classList?.add('agy-kit-spin');
+      try {
+        const jobs = [this.pollTelemetry({ forceQuota: true, refreshQuota: true })];
+        if (this.activeTab === 'usage' && this.reports?.loadHistory) {
+          jobs.push(this.reports.loadHistory());
+        }
+        await Promise.allSettled(jobs);
+      } finally {
+        this.refreshing = false;
+        if (btn) btn.disabled = false;
+        svg?.classList?.remove('agy-kit-spin');
+        if (this.mounted) {
+          this.updateView();
+          if (this.hudOpen) this.renderHUDContent();
+        }
+      }
+    }
+
+    renderHUDSettings() {
+      const settingsPane = this.hud?.querySelector('[data-agy-hud-pane="settings"]');
+      if (!settingsPane) return;
+      const cfg = store.config;
+      const qDisplay = cfg.quotaDisplay || 'ring';
+      const quotaEnabled = !!cfg.modules.quotaPool;
+      const toggleItems = [
+        ['contextDetailed', '上下文明细', '显示系统、工具、用户与回复构成及 Top 5 分布'],
+        ['quotaPool', '模型配额', '显示 5 小时与每周配额余量；关闭后停止请求配额接口'],
+        ['history', '使用统计', '自动记录客户端用量、热力图、趋势曲线与排行'],
+        ['inlineUndo', '原地撤回编辑', '点击撤回后就近确认并原地重编，保留附件与回滚'],
+        ['recentSection', '侧边栏最近任务', '在项目列表顶部展示最近 5/10 条对话，待处理与进行中置顶'],
+        ['folderStatus', '折叠项目角标', '项目折叠时在右侧汇总已完成（未读）、运行中与待处理状态']
+      ];
+      const segBtn = (val, label, active) => `<button type="button" data-agy-quick-quota="${val}" aria-pressed="${active}" ${quotaEnabled ? '' : 'disabled'} class="rounded-full px-2.5 py-1 text-xs transition-colors" style="border:0;cursor:${quotaEnabled ? 'pointer' : 'not-allowed'};background:${active ? 'var(--background)' : 'transparent'};color:${active ? 'var(--foreground)' : 'var(--muted-foreground)'};box-shadow:${active ? 'var(--glass-shadow, 0 1px 3px rgba(0,0,0,.12))' : 'none'}">${label}</button>`;
+      settingsPane.innerHTML = `
+        <div class="agy-kit-section-card">
+          <div data-agy-quota-style-row class="flex items-center justify-between gap-3" style="opacity:${quotaEnabled ? '1' : '0.48'}">
+            <div class="min-w-0">
+              <div class="text-foreground font-medium text-xs">配额展示样式</div>
+              <div style="font-size:0.6875rem;line-height:1.35;margin-top:2px;color:var(--muted-foreground, #71717a)">选择同心双圆环（默认）或按窗口聚合进度条</div>
+            </div>
+            <div role="group" aria-label="配额展示样式" class="flex rounded-full p-0.5 bg-secondary shrink-0">
+              ${segBtn('ring', '双环', qDisplay === 'ring')}
+              ${segBtn('bar', '进度条', qDisplay === 'bar')}
+            </div>
+          </div>
+        </div>
+        <div class="agy-kit-section-card" style="gap:0">
+          <div class="text-foreground font-medium text-xs" style="padding-bottom:8px">功能模块</div>
+          <div class="flex flex-col">
+            ${toggleItems.map(([key, title, desc], idx) => {
+              const on = !!cfg.modules[key];
+              const borderStyle = idx > 0 ? 'border-top:1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 45%, transparent);' : '';
+              return `<div class="flex items-center justify-between gap-3" style="padding:7px 0;${borderStyle}">
+                <div class="min-w-0">
+                  <div style="font-size:0.78rem;font-weight:500;line-height:1.35;color:var(--foreground)">${title}</div>
+                  <div style="font-size:0.6875rem;line-height:1.35;margin-top:1px;color:var(--muted-foreground, #71717a);opacity:0.85">${desc}</div>
+                </div>
+                <button type="button" role="switch" aria-label="${title}" aria-checked="${on}" data-agy-quick-mod="${key}" class="relative inline-flex items-center rounded-full shrink-0 h-5 w-9 cursor-pointer transition-colors" style="border:0;padding:0;background:${on ? 'var(--primary, var(--cta, #007acc))' : 'var(--secondary)'}">
+                  <span class="inline-block rounded-full transition-transform h-3.5 w-3.5" style="background:#fff;transform:translateX(${on ? 19 : 3}px)"></span>
+                </button>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>
+        <div class="text-muted-foreground/80 px-1" style="font-size:0.6875rem">设置自动保存到本地，跨客户端重启自动生效；按 Esc 或点击外部关闭面板。</div>`;
+      for (const b of settingsPane.querySelectorAll('[data-agy-quick-quota]')) {
+        b.onclick = (e) => { e.stopPropagation(); if (!b.disabled) store.setQuotaDisplay?.(b.dataset.agyQuickQuota); };
+      }
+      for (const b of settingsPane.querySelectorAll('[data-agy-quick-mod]')) {
+        b.onclick = (e) => { e.stopPropagation(); const k = b.dataset.agyQuickMod; store.setModule(k, !store.config.modules[k]); };
+      }
     }
   }
 
@@ -530,14 +844,12 @@
       this.inlineUndo = new inlineUndoCtor();
       this.folderStatus = folderStatusCtor ? new folderStatusCtor() : null;
       this.recentSection = recentSectionCtor ? new recentSectionCtor() : null;
-      this.settingsPanel = new settingsPanelCtor(store);
       this.unsubscribe = null;
       this.syncTimer = null;
     }
 
     start() {
       if (this.unsubscribe) return;
-      this.settingsPanel.mount();
       this.paneObserver = new MutationObserver(() => {
         if (this.syncTimer) return;
         this.syncTimer = setTimeout(() => {
@@ -550,13 +862,14 @@
       this.unsubscribe = store.subscribe((cfg) => {
         this.applyModules(cfg.modules);
       });
-      console.log('✨ [agy-kit] 100% 原生药丸双轨套件已启动');
+      console.log('✨ [agy-kit] 顶部状态胶囊套件已启动');
     }
 
     applyModules(modules) {
       this.syncPanes();
       for (const pane of this.panes.values()) {
         if (pane.hudOpen) pane.renderHUDContent();
+        else pane.reports?.setModules(modules);
       }
 
       if (modules.inlineUndo) this.inlineUndo.mount(); else this.inlineUndo.unmount();
@@ -571,16 +884,17 @@
     }
 
     syncPanes() {
-      const footers = store.config.modules.capsule ? [...document.querySelectorAll('.agy-composer-footer, [class*="composer-footer"]')] : [];
-      for (const [footer, pane] of this.panes) {
-        if (!footers.includes(footer)) { pane.unmount(); this.panes.delete(footer); }
-      }
-      for (const footer of footers) {
-        if (!this.panes.has(footer)) {
-          const pane = new CapsuleModule(footer);
-          this.panes.set(footer, pane);
-          pane.mount();
+      const topTarget = findTopTitlebarTarget();
+      for (const [container, pane] of this.panes) {
+        if (container !== topTarget) {
+          pane.unmount();
+          this.panes.delete(container);
         }
+      }
+      if (topTarget && !this.panes.has(topTarget)) {
+        const pane = new CapsuleModule(topTarget);
+        this.panes.set(topTarget, pane);
+        pane.mount();
       }
       for (const pane of this.panes.values()) pane.onDomSync();
       if (store.config.modules.folderStatus !== false) this.folderStatus?.scheduleSync();
@@ -597,7 +911,6 @@
       this.folderStatus?.unmount();
       this.recentSection?.unmount();
       this.inlineUndo.unmount();
-      this.settingsPanel.destroy();
       bridgeClient()?.destroy();
       const style = document.querySelector('#agy-kit-styles');
       if (style) style.remove();

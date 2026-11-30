@@ -4,8 +4,8 @@
   const QUOTA_DISPLAY_MODES = new Set(['bar', 'ring']);
   const DEFAULT_CONFIG = {
     modules: {
-      capsule: true,          // 底栏全圆角双轨跑道胶囊
-      contextDetailed: true,  // DSH 六色堆叠详细上下文面板
+      capsule: true,          // 顶部标题栏状态胶囊（统一 HUD 入口）
+      contextDetailed: true,  // 五色堆叠详细上下文面板
       quotaPool: true,        // 5 小时配额恢复监控
       history: true,
       inlineUndo: false,      // 按需开启原地撤回编辑
@@ -91,17 +91,8 @@
   // 2. 原生微动效与毛玻璃 HUD 样式
   // =========================================================================
   const STYLES = `
-    [data-agy-settings-active="true"] > :not(#agy-kit-settings-panel) { display: none !important; }
-    #agy-kit-settings-panel [hidden] { display: none !important; }
-    #agy-kit-settings-panel[hidden] { display: none !important; }
-    #agy-kit-settings-nav button[aria-current="page"] { background: var(--sidebar-secondary, rgba(120,120,128,.18)); color: var(--foreground); }
-    [data-agy-nav-active="true"] button.bg-sidebar-secondary { background: transparent; }
-    #agy-kit-settings-panel .agy-kit-setting-row + .agy-kit-setting-row { border-top: 1px solid var(--border, rgba(120,120,128,.15)); }
-    #agy-kit-settings-panel [role="switch"] { width:44px; height:24px; padding:0; border:0; }
-    #agy-kit-settings-panel [role="switch"] > span { width:16px; height:16px; }
-    #agy-kit-settings-panel [role="switch"]:focus-visible,
-    #agy-kit-settings-panel [data-agy-quota-display]:focus-visible,
-    [id^="agy-kit-capsule-root"]:focus-visible { outline:2px solid var(--primary, var(--cta, #007acc)); outline-offset:3px; }
+    [id^="agy-kit-capsule-root"]:focus-visible,
+    [data-agy-hud-pane="settings"] button:focus-visible { outline:2px solid var(--primary, var(--cta, #007acc)); outline-offset:2px; }
     [data-trend-day],[data-trend-day]:focus,[data-trend-day]:focus-visible,[data-trend-day]:active { outline:none !important; box-shadow:none !important; }
 
     .agy-kit-capsule {
@@ -109,12 +100,104 @@
       border-radius: 9999px !important;
       min-height: 1.75rem;
       background-color: transparent;
-      transition: background-color 0.15s ease, opacity 0.15s ease;
+      transition: background-color 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
     }
     .agy-kit-capsule:hover {
       background-color: var(--secondary);
     }
+    .agy-kit-capsule-top {
+      -webkit-app-region: no-drag;
+      min-height: 26px;
+      height: 26px;
+      padding: 0 11px;
+      border: 0;
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.14)) 72%, transparent);
+    }
+    .agy-kit-capsule-top:hover {
+      background: var(--secondary, rgba(120,120,128,.24));
+    }
+    .agy-kit-top-sep {
+      width: 1px;
+      height: 12px;
+      background: color-mix(in srgb, var(--foreground, currentColor) 14%, transparent);
+      flex-shrink: 0;
+    }
+    .agy-kit-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .agy-kit-kpi-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 3px;
+      padding: 8px 4px;
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.12)) 58%, transparent);
+      border: 1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 75%, transparent);
+      min-width: 0;
+    }
+    .agy-kit-section-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 11px 12px;
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.12)) 50%, transparent);
+      border: 1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 75%, transparent);
+    }
+    .agy-kit-hud-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 3px;
+      padding: 3px;
+      border-radius: 9999px;
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.14)) 70%, transparent);
+      border: 1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.2)) 65%, transparent);
+    }
+    .agy-kit-call-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      cursor: pointer;
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.12)) 52%, transparent);
+      border: 1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 75%, transparent);
+      transition: background-color 0.15s ease;
+    }
+    .agy-kit-call-row:hover {
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.2)) 80%, transparent);
+    }
+    .agy-kit-call-compressed {
+      border-color: rgba(245, 158, 11, 0.55);
+      background: color-mix(in srgb, rgba(245, 158, 11, 0.08) 65%, var(--secondary, rgba(120,120,128,.12)));
+    }
+    .agy-kit-hud-tab {
+      border: 0;
+      border-radius: 9999px;
+      padding: 4px 8px;
+      font-size: 0.72rem;
+      font-weight: 500;
+      cursor: pointer;
+      background: transparent;
+      color: var(--muted-foreground);
+      transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .agy-kit-hud-tab[aria-selected="true"] {
+      background: var(--background);
+      color: var(--foreground);
+      box-shadow: var(--glass-shadow, 0 1px 3px rgba(0,0,0,.16));
+    }
+    .agy-kit-hud-reports { min-height: 360px; }
+    .agy-kit-hud-reports [data-heatmap] { overflow-x: auto; }
+    .agy-kit-hud-reports #agy-kit-reports [data-agy-report-kpis] { gap: 6px !important; }
+    .agy-kit-hud-reports #agy-kit-reports [data-agy-report-kpis] .agy-kit-kpi-card { padding: 8px 4px; }
     .agy-kit-hud-popover {
+      box-sizing: border-box;
       backdrop-filter: blur(20px) saturate(180%);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
       border-radius: 16px;
@@ -122,12 +205,68 @@
       animation: agyKitFadeIn 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
       transform-origin: bottom center;
     }
+    .agy-kit-hud-popover[data-placement="bottom"] {
+      transform-origin: top center;
+      animation-name: agyKitFadeInDown;
+    }
     @keyframes agyKitFadeIn {
       from { opacity: 0; transform: translateY(5px) scale(0.98); }
       to { opacity: 1; transform: translateY(0) scale(1); }
     }
+    @keyframes agyKitFadeInDown {
+      from { opacity: 0; transform: translateY(-5px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
     .agy-kit-pulse-dot {
       animation: agyKitBreathe 1.8s infinite ease-in-out;
+    }
+    .agy-kit-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 9999px;
+      font-size: 0.6875rem;
+      font-weight: 500;
+      line-height: 1;
+      border: 1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 70%, transparent);
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.14)) 65%, transparent);
+      color: var(--muted-foreground);
+      user-select: none;
+    }
+    .agy-kit-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border: 1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 65%, transparent);
+      border-radius: 9999px;
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.12)) 55%, transparent);
+      color: var(--muted-foreground);
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .agy-kit-icon-btn:hover:not(:disabled) {
+      background: var(--secondary, rgba(120,120,128,.24));
+      color: var(--foreground);
+    }
+    .agy-kit-icon-btn:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+    .agy-kit-icon-btn:focus-visible {
+      outline: 2px solid var(--primary, var(--cta, #007acc));
+      outline-offset: 2px;
+    }
+    .agy-kit-spin {
+      animation: agyKitSpin 0.8s linear infinite;
+    }
+    @keyframes agyKitSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
     }
     @keyframes agyKitBreathe {
       0%, 100% { opacity: 0.35; transform: scale(0.9); }

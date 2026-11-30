@@ -5,10 +5,10 @@ const FILES = [
   'usage-summary.js',
   'bridge-client.js',
   'reports-panel.js',
+  'calls-panel.js',
   'session-insights.js',
   'telemetry.js',
   'config-style.js',
-  'settings-panel.js',
   'native-undo.js',
   'inline-undo.js',
   'folder-status.js',
@@ -39,8 +39,8 @@ module.exports = function rendererSource() {
   const epilogue = `\n;(function(){
   for (const k of [
     '__AGY_KIT_INSTANCE__', '__AGY_KIT_BRIDGE_CLIENT__', '__AGY_KIT_BRIDGE_CONFIG__',
-    '__AGY_KIT_USAGE__', '__AGY_KIT_REPORTS_PANEL__', '__AGY_KIT_INSIGHTS__',
-    '__AGY_KIT_TELEMETRY__', '__AGY_KIT_STORE__', '__AGY_KIT_SETTINGS_PANEL__',
+    '__AGY_KIT_USAGE__', '__AGY_KIT_REPORTS_PANEL__', '__AGY_KIT_CALLS_PANEL__', '__AGY_KIT_INSIGHTS__',
+    '__AGY_KIT_TELEMETRY__', '__AGY_KIT_STORE__',
     '__AGY_KIT_NATIVE_UNDO__', '__AGY_KIT_INLINE_UNDO__', '__AGY_KIT_FOLDER_STATUS__', '__AGY_KIT_SIDEBAR_API__', '__AGY_KIT_RECENT_SECTION__', '__AGY_KIT_QUOTA_PANEL__'
   ]) { try { delete window[k]; } catch {} }
 })();`;
