@@ -44,6 +44,11 @@ test('趋势曲线经过每日用量点、连接处切线连续且不超出相�
    previousSlope=(ey-by)/(ex-bx);x=ex;y=ey;
   }
   assert.equal((host.innerHTML.match(/data-trend-day=/g)||[]).length,values.length);
+  const hits=[...host.innerHTML.matchAll(/<rect data-trend-hit x="([\d.]+)" y="0" width="([\d.]+)" height="160" fill="transparent"\/>/g)];
+  assert.equal(hits.length,values.length);
+  assert.equal(Number(hits[0][1]),0);
+  const last=hits.at(-1);
+  assert.ok(Math.abs(Number(last[1])+Number(last[2])-620)<0.1);
   if(values.every(v=>v===1))assert.match(host.innerHTML,/峰值 1 Token/);
  }
 });
