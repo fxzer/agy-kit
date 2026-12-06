@@ -10,10 +10,8 @@ test('本地服务拒绝无令牌与非客户端来源，仅返回统计数据',
  assert.equal((await post('/settings','https://127.0.0.1:1234',service.config.token,{modules:{inlineUndo:true}})).status,200);
  assert.equal(JSON.parse(JSON.stringify(service.config)).settings.modules.inlineUndo,true);
  assert.equal((await post('/settings','https://127.0.0.1:1234',service.config.token,{modules:{inlineUndo:'yes'}})).status,400);
- assert.equal((await post('/settings','https://127.0.0.1:1234',service.config.token,{modules:{inlineUndo:true},quotaDisplay:'ring'})).status,200);
- assert.equal((await post('/settings','https://127.0.0.1:1234',service.config.token,{modules:{inlineUndo:true},quotaDisplay:'bad'})).status,400);
  const saved=await (await post('/settings','https://127.0.0.1:1234',service.config.token)).json();
  assert.equal(saved.modules.inlineUndo,true);
- assert.equal(saved.quotaDisplay,'ring');
+ assert.equal((await post('/settings','https://127.0.0.1:1234',service.config.token,{modules:{inlineUndo:true},quotaDisplay:'ring'})).status,400);
  assert.equal((await post('/record','https://127.0.0.1:1234',service.config.token,{records:'no'})).status,400);
 });

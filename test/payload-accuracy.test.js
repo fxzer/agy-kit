@@ -4,12 +4,11 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const telemetryApi = require('../src/telemetry');
 
-function capsule(quotaDisplay) {
+function capsule() {
   const source = fs.readFileSync(require.resolve('../src/payload'), 'utf8');
   const insightsApi = require('../src/session-insights');
   const quotaPanelApi = require('../src/quota-panel');
   const config = { modules: { history: true, contextDetailed: true, quotaPool: true } };
-  if (quotaDisplay !== undefined) config.quotaDisplay = quotaDisplay;
   const context = vm.createContext({ paneSerial: 0, telemetryApi, insightsApi, quotaPanelApi, Date,
     store: { config },
     document: { hidden: false } });
@@ -56,37 +55,8 @@ test('冷却期间保留生成跟踪并安排到期重试，已结束会话也�
   c.onVisibility();
   assert.equal(delays.at(-1), 250);
 });
-test('默认双环模式下配额显示为 0% 时不渲染 SVG 进度弧，消除 round linecap 红点残留', () => {
+test('按 5 小时限额与每周限额分组聚合各模型，0% 不渲染填充条并按余量着色', () => {
   const c = capsule();
-  c.telemetry.quotaReady = true;
-  c.telemetry.quota.matchedGroup = 'Claude and GPT models';
-  c.telemetry.quota.groups = [
-    {
-      name: 'Gemini Models',
-      buckets: [
-        { window: '5h', label: '5h 限额', percent: 91, percentRounded: 91, resetCountdown: '1小时12分钟后重置' },
-        { window: 'weekly', label: '周限额', percent: 0.4, percentRounded: 0, resetCountdown: '4天20小时后重置' }
-      ]
-    },
-    {
-      name: 'Claude and GPT models',
-      buckets: [
-        { window: '5h', label: '5h 限额', percent: 0, percentRounded: 0, resetCountdown: '1小时39分钟后重置' },
-        { window: 'weekly', label: '周限额', percent: 0, percentRounded: 0, resetCountdown: '6天3小时后重置' }
-      ]
-    }
-  ];
-  c.telemetry.modelName = 'Gemini 4 Hydrogen (High)';
-  c.renderHUDContent();
-  assert.match(c.hud.innerHTML, /data-agy-active-model[^>]*>[\s\S]*?Gemini 4 Hydrogen \(High\)/);
-  // 0% 弧段（包括 percent=0.4 但 percentRounded=0 的情况）不应生成 stroke-linecap="round" 的进度圆环
-  const progressCircles = [...c.hud.innerHTML.matchAll(/<circle[^>]*stroke-linecap="round"[^>]*>/g)];
-  assert.equal(progressCircles.length, 1);
-  assert.match(progressCircles[0][0], /r="17"/);
-  assert.match(progressCircles[0][0], /stroke="#017ACC"/);
-});
-test('进度条模式按 5 小时限额与每周限额分组聚合各模型，0% 不渲染填充条并按余量着色', () => {
-  const c = capsule('bar');
   c.telemetry.quotaReady = true;
   c.telemetry.quota.matchedGroup = 'Gemini Models';
   c.telemetry.quota.groups = [
@@ -105,8 +75,10 @@ test('进度条模式按 5 小时限额与每周限额分组聚合各模型，0%
       ]
     }
   ];
+  c.telemetry.modelName = 'Gemini 4 Hydrogen (High)';
   c.renderHUDContent();
   const html = c.hud.innerHTML;
+  assert.match(html, /data-agy-active-model[^>]*>[\s\S]*?Gemini 4 Hydrogen \(High\)/);
   assert.doesNotMatch(html, /<circle/);
   const idx5hTitle = html.indexOf('data-agy-quota-group="5h"');
   const idxWkTitle = html.indexOf('data-agy-quota-group="weekly"');
@@ -124,8 +96,8 @@ test('进度条模式按 5 小时限额与每周限额分组聚合各模型，0%
   assert.match(groupWkHtml, /width:45%;height:100%;background:#d97706/);
   assert.equal((groupWkHtml.match(/data-agy-quota-fill="true"/g) || []).length, 1);
 });
-test('仅有每周限额的模型组在进度条模式下省略空 5 小时分组', () => {
-  const c = capsule('bar');
+test('仅有每周限额的模型组省略空 5 小时分组', () => {
+  const c = capsule();
   c.telemetry.quotaReady = true;
   c.telemetry.quota.matchedGroup = 'Gemini 4 Argon';
   c.telemetry.quota.groups = [
@@ -150,7 +122,7 @@ test('无上下文分类快照时展示空进度条且隐藏下方六项细分�
   assert.doesNotMatch(c.hud.innerHTML, />系统规则</);
   assert.doesNotMatch(c.hud.innerHTML, />思考\+回复</);
 });
-test('配额池开启时配额耗尽不重复渲染冗余文字，保留圆环纯粹性', () => {
+test('配额池开启时配额耗尽不重复渲染冗余文字', () => {
   const c = capsule();
   c.telemetry.error = '配额耗尽';
   c.renderHUDContent();
@@ -178,11 +150,11 @@ test('Treemap 狭窄方块自适应降级保留百分比与标题，消除纯色
   // 小块即使放不下完整 Token 标注，也至少保留纯百分比
   assert.match(c.hud.innerHTML, /class="truncate font-mono tabular-nums text-muted-foreground"[^>]*>\d+\.\d+%<\/span>/);
 });
-test('HUD 弹窗支持 实时监控 / 用量统计 / 偏好设置 标签切换，整合模块开关与配额样式禁用态且移除胶囊位置设置', () => {
+test('HUD 弹窗支持 实时监控 / 用量统计 / 偏好设置 标签切换，整合模块开关并移除胶囊位置与配额样式设置', () => {
   const source = fs.readFileSync(require.resolve('../src/payload'), 'utf8');
   const insightsApi = require('../src/session-insights');
   const quotaPanelApi = require('../src/quota-panel');
-  const calls = { quota: [], mod: [], reports: [] };
+  const calls = { mod: [], reports: [] };
   const makeNode = (dataset = {}) => {
     const attrs = {};
     return {
@@ -199,10 +171,8 @@ test('HUD 弹窗支持 实时监控 / 用量统计 / 偏好设置 标签切换�
   const settingsPane = panes[2];
   const statusEl = makeNode();
   const refreshBtn = makeNode();
-  const quickQuotaBtn = { dataset: { agyQuickQuota: 'bar' }, disabled: false, onclick: null };
   const quickModBtn = { dataset: { agyQuickMod: 'inlineUndo' }, onclick: null };
   settingsPane.querySelectorAll = (sel) => {
-    if (sel === '[data-agy-quick-quota]') return [quickQuotaBtn];
     if (sel === '[data-agy-quick-mod]') return [quickModBtn];
     return [];
   };
@@ -223,13 +193,12 @@ test('HUD 弹窗支持 实时监控 / 用量统计 / 偏好设置 标签切换�
       return [];
     }
   };
-  const config = { modules: { history: true, contextDetailed: true, quotaPool: true, inlineUndo: false }, quotaDisplay: 'ring' };
+  const config = { modules: { history: true, contextDetailed: true, quotaPool: true, inlineUndo: false } };
   const context = vm.createContext({
     paneSerial: 0, telemetryApi, insightsApi, quotaPanelApi, Date,
     ns: { __AGY_KIT_REPORTS_PANEL__: class { mount() { calls.reports.push('mount'); } setModules() {} show(t) { calls.reports.push(`show:${t}`); } suspend() { calls.reports.push('suspend'); } destroy() {} } },
     store: {
       config,
-      setQuotaDisplay(v) { calls.quota.push(v); config.quotaDisplay = v; },
       setModule(k, v) { calls.mod.push([k, v]); config.modules[k] = v; }
     },
     document: { hidden: false }
@@ -257,18 +226,10 @@ test('HUD 弹窗支持 实时监控 / 用量统计 / 偏好设置 标签切换�
   assert.equal(tabs[2].getAttribute('aria-selected'), 'true');
   assert.equal(panes[2].hidden, false);
   assert.doesNotMatch(settingsPane.innerHTML, /胶囊位置/);
-  assert.match(settingsPane.innerHTML, /配额展示样式/);
+  assert.doesNotMatch(settingsPane.innerHTML, /配额展示样式/);
   assert.match(settingsPane.innerHTML, /功能模块/);
-  assert.match(settingsPane.innerHTML, /data-agy-quota-style-row[^>]*style="opacity:1"/);
-  quickQuotaBtn.onclick({ stopPropagation() {} });
   quickModBtn.onclick({ stopPropagation() {} });
-  assert.deepEqual(calls.quota, ['bar']);
   assert.deepEqual(calls.mod, [['inlineUndo', true]]);
-  // 关闭模型配额后，配额样式切换按钮进入禁用态并降低透明度
-  config.modules.quotaPool = false;
-  c.renderHUDSettings();
-  assert.match(settingsPane.innerHTML, /data-agy-quota-style-row[^>]*style="opacity:0\.48"/);
-  assert.match(settingsPane.innerHTML, /data-agy-quick-quota="ring"[^>]*disabled/);
 });
 test('CallsPanel 支持按最新/最慢/高耗排序与单行展开明细；ReportsPanel 生成 Markdown 汇总', () => {
   const CallsPanel = require('../src/calls-panel');

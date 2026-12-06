@@ -3,7 +3,8 @@
   const ns=window[Symbol.for('agy.kit')]||window;
   const esc=value=>String(value??'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
   const n=value=>Number(value||0).toLocaleString();
-  const {summarize,compact,dateKey}=ns.__AGY_KIT_USAGE__||window.__AGY_KIT_USAGE__;
+  const {summarize,compact,dateKey,fmtUsd,groupModels}=ns.__AGY_KIT_USAGE__||window.__AGY_KIT_USAGE__;
+  const getPricing=()=>ns.__AGY_KIT_PRICING__||window.__AGY_KIT_PRICING__||null;
   // 等间距日期使用单调三次插值，拐点切线归零，避免曲线超出相邻日期的真实用量。
   function smoothTrendPath(points){
     const slopes=points.slice(1).map(([x,y],i)=>(y-points[i][1])/(x-points[i][0]));
@@ -19,7 +20,7 @@
   const RANGE_LABELS={today:'今日',7:'近 7 天',30:'近 30 天',all:'全部'};
   class ReportsPanel {
     constructor(host){
-      this.host=host;this.range=7;this.rhythmTab='heatmap';this.rankMode='models';this.rankExpanded=false;this.alive=true;
+      this.host=host;this.range=7;this.rhythmTab='heatmap';this.rankMode='models';this.modelGranularity='base';this.rankExpanded=false;this.subTab='overview';this.quotaGroups=[];this.estimatePanel=null;this.estimateData=null;this.suspended=false;this.alive=true;
     }
     mount(){
       this.root=document.createElement('section');this.root.id='agy-kit-reports';
@@ -33,21 +34,82 @@
         this.request?.abort();this.clearCharts();this.body.textContent='此功能已关闭，可在偏好设置中开启。';
       }
     }
-    show(tab){
-      this.suspend();this.root.hidden=tab==='modules';
-      if(tab==='usage')this.loadHistory();
+    show(tab,options={}){
+      this.suspend();this.suspended=false;this.root.hidden=tab==='modules';
+      if(Array.isArray(options.quotaGroups))this.quotaGroups=options.quotaGroups;
+      if(options.estimateData!==undefined)this.estimateData=options.estimateData;
+      if(options.subTab==='estimate'||options.subTab==='overview')this.subTab=options.subTab;
+      if(tab==='usage'){
+        if(this.subTab==='estimate')this.loadEstimate();
+        else this.loadHistory();
+      }
     }
-    suspend(){this.request?.abort();this.clearCharts();}
-    async loadHistory(){
-      this.active='history';
-      if(this.modules.history===false){this.body.textContent='使用统计已关闭，可在偏好设置中开启。';return;}
+    suspend(){this.suspended=true;this.request?.abort();this.clearCharts();this.estimatePanel?.destroy();this.estimatePanel=null;}
+    renderSubShell(innerHtml){
+      const subBtns=[['overview','用量总览'],['estimate','满额估算']].map(([val,text])=>{
+        const active=this.subTab===val;
+        return `<button type="button" data-usage-subtab="${val}" aria-pressed="${active}" class="rounded-full px-2.5 py-0.5 text-xs cursor-pointer transition-colors" style="border:0;background:${active?'var(--background)':'transparent'};color:${active?'var(--foreground)':'var(--muted-foreground)'};box-shadow:${active?'var(--glass-shadow,0 1px 2px rgba(0,0,0,.12))':'none'}">${text}</button>`;
+      }).join('');
+      return `<div style="display:flex;flex-direction:column;gap:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <div role="group" aria-label="统计视图切换" class="flex rounded-full p-0.5 bg-secondary">${subBtns}</div>
+          ${this.subTab==='overview'?`<button type="button" data-copy-report class="rounded-full px-2.5 py-0.5 text-xs cursor-pointer transition-colors shrink-0" style="border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:0.6875rem">复制汇总</button>`:''}
+        </div>
+        ${innerHtml}
+      </div>`;
+    }
+    bindSubTabs(){
+      for(const b of this.body.querySelectorAll('[data-usage-subtab]')){
+        b.onclick=()=>{
+          const next=b.dataset.usageSubtab;
+          if(next===this.subTab)return;
+          this.subTab=next;
+          if(next==='estimate')this.loadEstimate();
+          else this.loadHistory();
+        };
+      }
+    }
+    async loadEstimate(){
+      this.active='estimate';
+      if(this.modules.history===false){this.body.innerHTML=this.renderSubShell('<div class="agy-kit-section-card text-xs text-muted-foreground">使用统计已关闭，可在偏好设置中开启。</div>');this.bindSubTabs();return;}
+      this.request?.abort();this.clearCharts();
       this.request=new AbortController();const signal=this.request.signal;
-      if(this.data)this.renderHistory();else this.body.innerHTML=`<div style="display:flex;flex-direction:column;gap:10px">
+      this.body.innerHTML=this.renderSubShell('<div data-agy-est-host></div>');
+      this.bindSubTabs();
+      const estHost=this.body.querySelector('[data-agy-est-host]');
+      const EstCtor=ns.__AGY_KIT_QUOTA_ESTIMATE_PANEL__||window.__AGY_KIT_QUOTA_ESTIMATE_PANEL__;
+      if(!EstCtor||!estHost){estHost&&(estHost.textContent='满额估算模块未就绪');return;}
+      this.estimatePanel=new EstCtor(estHost);
+      if(this.estimateData)this.estimatePanel.setData(this.estimateData,'');
+      else this.estimatePanel.setLoading(true);
+      try{
+        const sessionMeta=(ns.__AGY_KIT_INSIGHTS__||window.__AGY_KIT_INSIGHTS__)?.collectAllSessionMeta?.()||{};
+        const data=await (ns.__AGY_KIT_BRIDGE_CLIENT__||window.__AGY_KIT_BRIDGE_CLIENT__).call('/quota-estimate',{quotaGroups:this.quotaGroups||[],sessionMeta},30000,signal);
+        if(!this.alive||signal.aborted)return;
+        this.estimateData=data;
+        if(typeof this.onEstimateData==='function')this.onEstimateData(data);
+        this.estimatePanel.setData(data,'');
+      }catch(error){
+        if(this.alive&&!signal.aborted)this.estimatePanel.setData(null,error.message);
+      }
+    }
+    async loadHistory(forceReload=false){
+      this.active='history';
+      if(this.modules.history===false){this.body.innerHTML=this.renderSubShell('<div class="agy-kit-section-card text-xs text-muted-foreground">使用统计已关闭，可在偏好设置中开启。</div>');this.bindSubTabs();return;}
+      this.request?.abort();this.request=new AbortController();const signal=this.request.signal;
+      const filterKey='global';
+      if(!forceReload&&this.data&&this.dataFilterKey===filterKey)this.renderHistory();else this.body.innerHTML=this.renderSubShell(`<div style="display:flex;flex-direction:column;gap:10px">
         <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px">${Array(4).fill('<div class="agy-kit-kpi-card" style="height:54px;opacity:0.55"></div>').join('')}</div>
         <div class="agy-kit-section-card" style="height:170px;justify-content:center;align-items:center;color:var(--muted-foreground);font-size:0.75rem">正在加载客户端使用统计…</div>
         <div class="agy-kit-section-card" style="height:120px;opacity:0.55"></div>
-      </div>`;
-      try{const sessionMeta=(ns.__AGY_KIT_INSIGHTS__||window.__AGY_KIT_INSIGHTS__)?.collectAllSessionMeta?.()||{};const data=await (ns.__AGY_KIT_BRIDGE_CLIENT__||window.__AGY_KIT_BRIDGE_CLIENT__).call('/history',{sessionMeta},90000,signal);if(!this.alive||signal.aborted)return;this.data=data;this.renderHistory();}
+      </div>`);
+      this.bindSubTabs();
+      try{
+        const sessionMeta=(ns.__AGY_KIT_INSIGHTS__||window.__AGY_KIT_INSIGHTS__)?.collectAllSessionMeta?.()||{};
+        const data=await (ns.__AGY_KIT_BRIDGE_CLIENT__||window.__AGY_KIT_BRIDGE_CLIENT__).call('/history',{sessionMeta},90000,signal);
+        if(!this.alive||signal.aborted)return;
+        this.data=data;this.dataFilterKey=filterKey;this.renderHistory();
+      }
       catch(error){if(this.alive&&!signal.aborted){this.clearCharts();this.body.textContent=error.message;}}
     }
     getRangeBounds(){
@@ -74,7 +136,10 @@
       for(const [date,bucket] of Object.entries(details)){
         if(date<startKey||date>endKey)continue;
         for(const [name,tok] of Object.entries(bucket.models||{})){
-          models.set(name,(models.get(name)||0)+tok);
+          const cur=models.get(name)||{name,tokens:0,requests:0,usd:0,savedUsd:0,priced:false};
+          const mc=bucket.modelCosts?.[name];
+          cur.tokens+=tok;if(mc){cur.requests+=mc.requests||0;cur.usd+=mc.usd||0;cur.savedUsd+=mc.savedUsd||0;cur.priced=cur.priced||!!mc.priced;}
+          models.set(name,cur);
         }
         for(const [name,info] of Object.entries(bucket.projects||{})){
           const cur=projects.get(name)||{name,tokens:0,requests:0,sessionIds:new Set()};
@@ -90,7 +155,7 @@
       }
       return {
         daily,
-        models:[...models.entries()].map(([name,tokens])=>({name,tokens})).sort((a,b)=>b.tokens-a.tokens),
+        models:[...models.values()].sort((a,b)=>b.tokens-a.tokens),
         projects:[...projects.values()].map(p=>({name:p.name,tokens:p.tokens,requests:p.requests,sessions:p.sessionIds.size})).sort((a,b)=>b.tokens-a.tokens).slice(0,8),
         sessions:[...sessions.values()].sort((a,b)=>b.tokens-a.tokens).slice(0,8)
       };
@@ -122,10 +187,9 @@
         return `<button type="button" data-rank-mode="${val}" aria-pressed="${active}" class="rounded-full px-2 py-0.5 text-xs cursor-pointer transition-colors" style="border:0;background:${active?'var(--background)':'transparent'};color:${active?'var(--foreground)':'var(--muted-foreground)'}">${text}</button>`;
       }).join('');
       const distContent=this.rankMode==='models'?this.renderModels(filtered.models):this.renderRankingsSection(filtered);
-      this.body.innerHTML=`<div style="display:flex;flex-direction:column;gap:10px">
+      this.body.innerHTML=this.renderSubShell(`<div style="display:flex;flex-direction:column;gap:10px">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
           <div role="group" aria-label="时间筛选范围" class="flex rounded-full p-0.5 bg-secondary">${rangeBtns}</div>
-          <button type="button" data-copy-report class="rounded-full px-2.5 py-0.5 text-xs cursor-pointer transition-colors shrink-0" style="border:1px solid var(--border);background:var(--background);color:var(--foreground);font-size:0.6875rem">复制汇总</button>
         </div>
         <div data-agy-report-kpis style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px">${cards.map(([value,label,tip])=>`<div class="agy-kit-kpi-card" style="padding:8px 4px"${tip?` title="${esc(tip)}"`:''}><div class="text-muted-foreground truncate" style="font-size:0.65rem">${label}</div><div data-agy-report-kpi-val class="font-mono font-semibold text-foreground tabular-nums whitespace-nowrap" style="font-size:1.05rem;line-height:1.25">${esc(value)}</div></div>`).join('')}</div>
         <section class="rounded-2xl" style="background:color-mix(in srgb,var(--secondary) 50%,var(--background));${padCard}">
@@ -139,19 +203,21 @@
         </section>
         <section class="rounded-2xl" style="background:color-mix(in srgb,var(--secondary) 50%,var(--background));${padCard}" data-agy-rankings>
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-            <h3 class="text-xs text-foreground m-0 font-medium">分布排行 · ${rangeLabel}</h3>
+            <h3 class="text-xs text-foreground m-0 font-medium">分布排行 · ${esc(rangeLabel)}</h3>
             <div role="group" aria-label="排行维度" class="flex rounded-full p-0.5 bg-secondary">${rankBtns}</div>
           </div>
           ${distContent}
         </section>
         ${this.data.warnings?.length?`<p class="text-xs text-amber-600 m-0">${this.data.warnings.map(esc).join('；')}</p>`:''}
-      </div>`;
+      </div>`);
+      this.bindSubTabs();
       if(this.rhythmTab==='heatmap')this.drawHeatmap(filtered);else this.drawTrend(filtered);
       for(const b of this.body.querySelectorAll('[data-global-range]'))b.onclick=()=>{
         const v=b.dataset.globalRange;this.range=(v==='7'||v==='30')?Number(v):v;this.rankExpanded=false;this.renderHistory();
       };
       for(const b of this.body.querySelectorAll('[data-rhythm-tab]'))b.onclick=()=>{this.rhythmTab=b.dataset.rhythmTab;this.renderHistory();};
       for(const b of this.body.querySelectorAll('[data-rank-mode]'))b.onclick=()=>{this.rankMode=b.dataset.rankMode;this.rankExpanded=false;this.renderHistory();};
+      for(const b of this.body.querySelectorAll('[data-model-granularity]'))b.onclick=()=>{this.modelGranularity=b.dataset.modelGranularity;this.renderHistory();};
       const expandBtn=this.body.querySelector('[data-rank-expand]');
       if(expandBtn)expandBtn.onclick=()=>{this.rankExpanded=!this.rankExpanded;this.renderHistory();};
       const copyBtn=this.body.querySelector('[data-copy-report]');
@@ -173,11 +239,13 @@
         for(const d of recent)lines.push(`| ${d.date} | ${compact((d.input||0)+(d.output||0)+(d.cache||0)+(d.cacheCreate||0))} | ${d.requests||0} |`);
         lines.push('');
       }
-      const models=(fd.models||[]).filter(m=>m.tokens>0).slice(0,8);
+      const splitFn=getPricing()?.splitModelEffort;
+      const models=groupModels(fd.models,this.modelGranularity,splitFn).filter(m=>m.tokens>0).slice(0,8);
       if(models.length){
         const total=models.reduce((s,m)=>s+m.tokens,0)||1;
-        lines.push('### 模型用量','','| 模型 | 用量 | 占比 |','| :--- | ---: | ---: |');
-        for(const m of models)lines.push(`| ${m.name} | ${compact(m.tokens)} | ${(m.tokens/total*100).toFixed(1)}% |`);
+        const anyPriced=models.some(m=>m.priced&&m.usd>0);
+        lines.push('### 模型用量','',anyPriced?'| 模型 | 用量 | 占比 | 估算费用 |':'| 模型 | 用量 | 占比 |',anyPriced?'| :--- | ---: | ---: | ---: |':'| :--- | ---: | ---: |');
+        for(const m of models)lines.push(`| ${m.name} | ${compact(m.tokens)} | ${(m.tokens/total*100).toFixed(1)}% |${anyPriced?` ${m.priced?fmtUsd(m.usd):'--'} |`:''}`);
       }
       const projects=(fd.projects||[]).filter(p=>p.tokens>0).slice(0,5);
       if(projects.length){
@@ -216,10 +284,12 @@
     }
     renderModels(sourceModels){
       const raw=sourceModels||this.data?.models||[];
-      const models=raw.filter(model=>model.tokens>0).map(m=>({...m}));
+      const splitFn=getPricing()?.splitModelEffort;
+      const hasEffort=Boolean(splitFn&&raw.some(m=>m.tokens>0&&splitFn(m.name).effort));
+      const models=groupModels(raw,this.modelGranularity,splitFn);
       if(!models.length)return '<p class="text-xs text-muted-foreground m-0 py-2">所选时间内暂无模型用量</p>';
-      if(models.length>8){const rest=models.splice(7);models.push({name:'其他模型',tokens:rest.reduce((sum,model)=>sum+model.tokens,0)});}
-      const total=models.reduce((sum,model)=>sum+model.tokens,0),circumference=2*Math.PI*80;
+      if(models.length>8){const rest=models.splice(7);models.push({name:'其他模型',tokens:rest.reduce((s,m)=>s+m.tokens,0),usd:rest.reduce((s,m)=>s+(m.usd||0),0),priced:rest.some(m=>m.priced)});}
+      const total=models.reduce((sum,model)=>sum+model.tokens,0),totalUsd=models.reduce((s,m)=>s+(m.usd||0),0),anyPriced=models.some(m=>m.priced&&m.usd>0),circumference=2*Math.PI*80;
       const colors=['#5B8FF9','#34D399','#A78BFA','#FB7185','#FBBF24','#22D3EE','#F472B6','#94A3B8'];
       let offset=0;
       const slices=models.map((model,i)=>{
@@ -230,14 +300,18 @@
       const compactLayout=this.isCompact();
       const svgStyle=compactLayout?'display:block;width:112px;height:112px;flex:0 0 112px':'display:block;width:100%;max-width:220px;flex:0 1 220px';
       const wrapStyle=compactLayout?'display:flex;align-items:center;gap:14px;flex-wrap:nowrap':'display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:20px 24px;margin-top:18px';
-      return `<div data-model-usage style="${wrapStyle}">
+      const granBar=(hasEffort||anyPriced)?`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+        <span class="font-mono text-muted-foreground tabular-nums" style="font-size:0.65rem">${anyPriced?`等效费用 ≈ <strong class="text-foreground font-medium">${fmtUsd(totalUsd)}</strong>`:''}</span>
+        ${hasEffort?`<div role="group" aria-label="模型统计粒度" class="flex rounded-full p-0.5 bg-secondary">${[['base','按模型'],['effort','按思考档']].map(([v,t])=>{const a=this.modelGranularity===v;return `<button type="button" data-model-granularity="${v}" aria-pressed="${a}" class="rounded-full px-2 py-0.5 cursor-pointer transition-colors" style="border:0;font-size:0.625rem;background:${a?'var(--background)':'transparent'};color:${a?'var(--foreground)':'var(--muted-foreground)'}">${t}</button>`;}).join('')}</div>`:''}
+      </div>`:'';
+      return `${granBar}<div data-model-usage style="${wrapStyle}">
         <svg viewBox="0 0 220 220" role="img" aria-label="模型 Token 用量占比，合计 ${n(total)} Token" style="${svgStyle}">
-          ${slices.map(model=>`<circle data-model-slice cx="110" cy="110" r="80" fill="none" stroke="${model.color}" stroke-width="24" stroke-dasharray="${model.length} ${circumference-model.length}" stroke-dashoffset="${-model.start}" transform="rotate(-90 110 110)"><title>${esc(model.name)}：${n(model.tokens)} Token · ${model.percent}</title></circle>`).join('')}
+          ${slices.map(model=>`<circle data-model-slice cx="110" cy="110" r="80" fill="none" stroke="${model.color}" stroke-width="24" stroke-dasharray="${model.length} ${circumference-model.length}" stroke-dashoffset="${-model.start}" transform="rotate(-90 110 110)"><title>${esc(model.name)}：${n(model.tokens)} Token · ${model.percent}${model.priced?` · ≈${fmtUsd(model.usd)}`:''}</title></circle>`).join('')}
           <text x="110" y="106" text-anchor="middle" fill="var(--foreground)" style="font-size:${compactLayout?'1.35rem':'1rem'};font-weight:600">${compact(total)}</text>
-          <text x="110" y="128" text-anchor="middle" fill="var(--muted-foreground)" style="font-size:${compactLayout?'0.9rem':'0.75rem'}">Token</text>
+          <text x="110" y="128" text-anchor="middle" fill="var(--muted-foreground)" style="font-size:${compactLayout?'0.9rem':'0.75rem'}">${anyPriced?fmtUsd(totalUsd):'Token'}</text>
         </svg>
-        <div role="list" aria-label="各模型用量" style="${compactLayout?'flex:1 1 auto;min-width:0':'flex:1 1 240px;min-width:0'}">${slices.map((model,i)=>`<div role="listitem" title="${esc(model.name)}：${n(model.tokens)} Token" style="${compactLayout?`padding:4px 0;${i<slices.length-1?'border-bottom:1px solid color-mix(in srgb,var(--foreground) 6%,transparent);':''}`:`padding:10px 0;${i<slices.length-1?'border-bottom:1px solid color-mix(in srgb,var(--foreground) 8%,transparent);':''}`}">
-          ${compactLayout?`<div style="display:flex;align-items:center;gap:6px;font-size:0.6875rem"><span aria-hidden="true" style="flex:none;width:7px;height:7px;border-radius:2px;background:${model.color}"></span><span class="text-foreground truncate" style="min-width:0">${esc(model.name)}</span><span class="font-mono text-muted-foreground tabular-nums shrink-0" style="margin-left:auto">${compact(model.tokens)} · ${model.percent}</span></div>`:`<div style="display:flex;align-items:baseline;gap:8px;font-size:0.75rem"><span aria-hidden="true" style="align-self:center;flex:none;width:9px;height:9px;border-radius:3px;background:${model.color}"></span><span class="text-foreground" style="min-width:0;overflow-wrap:anywhere">${esc(model.name)}</span><span style="margin-left:auto;flex:none">${model.percent}</span></div><div style="font-size:0.6875rem;margin:5px 0 0 17px">${compact(model.tokens)} Token</div>`}
+        <div role="list" aria-label="各模型用量" style="${compactLayout?'flex:1 1 auto;min-width:0':'flex:1 1 240px;min-width:0'}">${slices.map((model,i)=>`<div role="listitem" title="${esc(model.name)}：${n(model.tokens)} Token${model.priced?` · ≈${fmtUsd(model.usd)}`:''}" style="${compactLayout?`padding:4px 0;${i<slices.length-1?'border-bottom:1px solid color-mix(in srgb,var(--foreground) 6%,transparent);':''}`:`padding:10px 0;${i<slices.length-1?'border-bottom:1px solid color-mix(in srgb,var(--foreground) 8%,transparent);':''}`}">
+          ${compactLayout?`<div style="display:flex;align-items:center;gap:5px;font-size:0.6875rem"><span aria-hidden="true" style="flex:none;width:7px;height:7px;border-radius:2px;background:${model.color}"></span><span class="text-foreground truncate" style="min-width:0">${esc(model.effort?model.baseName:model.name)}</span>${model.effort?`<span class="rounded px-1 font-mono shrink-0" style="font-size:0.5625rem;background:color-mix(in srgb,var(--primary,var(--cta,#007acc)) 14%,transparent);color:var(--primary,var(--cta,#007acc))">${esc(model.effort)}</span>`:''}<span class="font-mono text-muted-foreground tabular-nums shrink-0" style="margin-left:auto">${compact(model.tokens)} · ${model.percent}${model.priced?` · ${fmtUsd(model.usd)}`:''}</span></div>`:`<div style="display:flex;align-items:baseline;gap:8px;font-size:0.75rem"><span aria-hidden="true" style="align-self:center;flex:none;width:9px;height:9px;border-radius:3px;background:${model.color}"></span><span class="text-foreground" style="min-width:0;overflow-wrap:anywhere">${esc(model.name)}</span><span style="margin-left:auto;flex:none">${model.percent}</span></div><div style="font-size:0.6875rem;margin:5px 0 0 17px">${compact(model.tokens)} Token${model.priced?` · ≈${fmtUsd(model.usd)}`:''}</div>`}
         </div>`).join('')}</div>
       </div>`;
     }
@@ -399,7 +473,7 @@
       window.addEventListener('resize',()=>this.hideUsageTip(),{signal});
       document.addEventListener('pointerdown',event=>{if(this.usageAnchor&&host.contains(this.usageAnchor)&&!host.contains(event.target))this.hideUsageTip();},{signal});
     }
-    destroy(){this.clearCharts();this.request?.abort();this.alive=false;this.root?.remove();}
+    destroy(){this.clearCharts();this.estimatePanel?.destroy();this.request?.abort();this.alive=false;this.root?.remove();}
   }
   ns.__AGY_KIT_REPORTS_PANEL__=ReportsPanel;
 })();

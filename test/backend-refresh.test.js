@@ -18,6 +18,7 @@ function backend(healthBuild, daemon = true) {
       if (name === 'child_process') return { spawn() { calls.push('spawn'); spawned = true; return { pid: 2, unref() {} }; } };
       if (name === './history-store') return { HistoryStore: class {} };
       if (name === './settings-store') return {};
+      if (name === './quota-estimator') return { estimateQuotaPools: () => ({ estimates: [] }) };
       return require(name);
     }
   });

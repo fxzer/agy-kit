@@ -5,10 +5,11 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { HistoryStore } = require('./history-store');
+const { estimateQuotaPools } = require('./quota-estimator');
 const ORIGIN = /^https:\/\/127\.0\.0\.1:\d+$/;
 const settings=require('./settings-store');
 // 进程加载时固定指纹；文件更新后，旧进程不能继续被当作最新后端复用。
-const build=crypto.createHash('sha256').update(Buffer.concat(['backend-service.js','history-store.js','settings-store.js'].map(file=>fs.readFileSync(path.join(__dirname,file))))).digest('hex');
+const build=crypto.createHash('sha256').update(Buffer.concat(['backend-service.js','history-store.js','settings-store.js','pricing-catalog.js','quota-estimator.js'].map(file=>fs.readFileSync(path.join(__dirname,file))))).digest('hex');
 let singleton;
 async function start(options={}) {
   if(singleton)return singleton;
@@ -29,13 +30,25 @@ async function start(options={}) {
         let body='';for await(const chunk of req){body+=chunk;if(body.length>2*1024*1024)throw new Error('请求超过 2 MiB');}
         const data=body?JSON.parse(body):{};
         if(req.url==='/shutdown' && options.daemon){send(200,{ok:true});server.close(()=>process.exit());return;}
-        if(req.url==='/settings')return send(200,(data.modules||data.quotaDisplay!==undefined)?settings.write(data,settingsFile):settings.read(settingsFile));
+        if(req.url==='/settings')return send(200,data.modules?settings.write(data,settingsFile):settings.read(settingsFile));
         if(req.url==='/health')return send(200,{ok:true,version:1,build});
         if(req.url==='/record'){
           if(!Array.isArray(data.records)||data.records.length>500)throw new Error('记录格式或数量无效');
           const job=writeQueue.then(()=>store.record(data.records));writeQueue=job.catch(()=>{});await job;return send(200,{ok:true});
         }
         if(req.url==='/history'){await writeQueue;return send(200,await store.scan(data?.sessionMeta));}
+        if(req.url==='/quota-estimate'){
+          await writeQueue;
+          const groups=Array.isArray(data?.quotaGroups)?data.quotaGroups.slice(0,32):[];
+          const {records}=await store.collectRecords();
+          const meta=data?.sessionMeta&&typeof data.sessionMeta==='object'&&!Array.isArray(data.sessionMeta)?data.sessionMeta:null;
+          if(meta){for(const r of records){const m=meta[r.session];if(m&&typeof m==='object'){if(!r.title&&typeof m.title==='string')r.title=m.title;if(!r.project&&typeof m.project==='string')r.project=m.project;}}}
+          const res=estimateQuotaPools({quotaGroups:groups,records,stateDir:store.stateDir});
+          const needTitle=new Map();
+          for(const e of res.estimates){for(const s of e.topSessions||[]){if(/^会话\s/.test(s.title))needTitle.set(s.id,s);}}
+          if(needTitle.size){await Promise.all([...needTitle.entries()].map(async([sid,s])=>{const t=await store.readAnnotationTitle(sid);if(t)s.title=t;}));}
+          return send(200,res);
+        }
         return send(404,{error:'未找到本地功能'});
       }catch(e){if(!res.headersSent)send(400,{error:e.message});else res.end();}
     });

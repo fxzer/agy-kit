@@ -1,7 +1,6 @@
 (function () {
 'use strict';
   const ns = window[Symbol.for('agy.kit')] || window;
-  const QUOTA_DISPLAY_MODES = new Set(['bar', 'ring']);
   const DEFAULT_CONFIG = {
     modules: {
       capsule: true,          // 顶部标题栏状态胶囊（统一 HUD 入口）
@@ -11,8 +10,7 @@
       inlineUndo: false,      // 按需开启原地撤回编辑
       folderStatus: true,     // 折叠项目文件夹状态汇总提示
       recentSection: true     // 侧边栏顶部最近任务（5/10 条）
-    },
-    quotaDisplay: 'ring'      // 配额展示样式：ring (同心双圆环，默认) | bar (按窗口聚合进度条)
+    }
   };
 
   class ConfigStore {
@@ -31,8 +29,7 @@
             if (Object.prototype.hasOwnProperty.call(rawModules, key)) modules[key] = rawModules[key];
           }
         }
-        const quotaDisplay = QUOTA_DISPLAY_MODES.has(source?.quotaDisplay) ? source.quotaDisplay : DEFAULT_CONFIG.quotaDisplay;
-        return { modules, quotaDisplay };
+        return { modules };
       };
       try {
         const disk = (ns.bridgeConfig || window.__AGY_KIT_BRIDGE_CONFIG__)?.settings;
@@ -59,18 +56,13 @@
       if(!(ns.bridgeConfig || window.__AGY_KIT_BRIDGE_CONFIG__))return;
       const client = ns.__AGY_KIT_BRIDGE_CLIENT__ || window.__AGY_KIT_BRIDGE_CLIENT__;
       if(!client)return;
-      const snapshot={modules:{...this.config.modules},quotaDisplay:this.config.quotaDisplay};
+      const snapshot={modules:{...this.config.modules}};
       this.persisting=(this.persisting||Promise.resolve()).catch(()=>{}).then(()=>client.call('/settings',snapshot,10000)).catch(error=>console.warn('[agy-kit] 设置未写入本地：',error.message));
     }
 
     setModule(key, enabled) {
       const nextModules = Object.assign({}, this.config.modules, { [key]: enabled });
       this.save({ modules: nextModules });
-    }
-
-    setQuotaDisplay(mode) {
-      if (!QUOTA_DISPLAY_MODES.has(mode) || this.config.quotaDisplay === mode) return;
-      this.save({ quotaDisplay: mode });
     }
 
     subscribe(fn) {
@@ -271,6 +263,96 @@
     @keyframes agyKitBreathe {
       0%, 100% { opacity: 0.35; transform: scale(0.9); }
       50% { opacity: 1; transform: scale(1.15); }
+    }
+    .agy-kit-est-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .agy-kit-est-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 9px;
+      min-width: 0;
+      padding: 11px 12px 9px;
+      border-radius: 12px;
+      border: 1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 78%, transparent);
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.12)) 52%, transparent);
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .agy-kit-est-card.is-ready {
+      background: color-mix(in srgb, var(--background, transparent) 55%, color-mix(in srgb, var(--secondary, rgba(120,120,128,.14)) 45%, transparent));
+    }
+    .agy-kit-est-card.is-muted {
+      opacity: 0.92;
+    }
+    .agy-kit-est-badge {
+      display: inline-flex;
+      align-items: center;
+      height: 17px;
+      padding: 0 6px;
+      border-radius: 9999px;
+      border: 1px solid transparent;
+      font-size: 0.58rem;
+      font-weight: 500;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .agy-kit-est-kpi {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: end;
+      min-height: 36px;
+      padding: 2px 0;
+    }
+    .agy-kit-est-guard {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 2px;
+      min-height: 36px;
+      padding: 2px 4px;
+    }
+    .agy-kit-est-delta {
+      display: inline-flex;
+      align-items: center;
+      height: 14px;
+      padding: 0 4px;
+      border-radius: 9999px;
+      font-size: 0.5625rem;
+      font-weight: 600;
+      line-height: 1;
+    }
+    .agy-kit-est-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 48%, transparent);
+    }
+    .agy-kit-est-link {
+      border: 0;
+      background: transparent;
+      padding: 0;
+      font-size: 0.625rem;
+      color: var(--muted-foreground);
+      cursor: pointer;
+      transition: color 0.12s ease;
+    }
+    .agy-kit-est-link:hover {
+      color: var(--foreground);
+    }
+    .agy-kit-est-drawer {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-top: 6px;
+      border-top: 1px dashed color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 55%, transparent);
     }
   `;
 
