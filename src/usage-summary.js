@@ -20,6 +20,27 @@
     }
     return n.toLocaleString();
   }
+  function fmtUsd(value){
+    const n=Number(value);if(!Number.isFinite(n)||n<0)return '--';
+    if(n>0&&n<0.005)return '<$0.01';
+    if(n<10)return `$${n.toFixed(2)}`;
+    if(n<100)return `$${n.toFixed(1)}`;
+    if(n>=1000)return `$${(n/1000).toFixed(2).replace(/\.?0+$/,'')}K`;
+    return `$${Math.round(n)}`;
+  }
+  function groupModels(list,granularity,splitFn){
+    const map=new Map();
+    for(const m of (list||[])){
+      if(!(m?.tokens>0))continue;
+      const parts=typeof splitFn==='function'?splitFn(m.name):{baseName:m.name,effort:null,displayName:m.name};
+      const useEffort=granularity==='effort'&&parts.effort;
+      const key=useEffort?`${parts.baseName}::${parts.effort}`:parts.baseName;
+      const cur=map.get(key)||{name:useEffort?parts.displayName:parts.baseName,baseName:parts.baseName,effort:useEffort?parts.effort:null,tokens:0,requests:0,usd:0,savedUsd:0,priced:false};
+      cur.tokens+=m.tokens||0;cur.requests+=m.requests||0;cur.usd+=m.usd||0;cur.savedUsd+=m.savedUsd||0;cur.priced=cur.priced||!!m.priced;
+      map.set(key,cur);
+    }
+    return [...map.values()].sort((a,b)=>b.tokens-a.tokens);
+  }
   const ns=root[Symbol.for('agy.kit')]||root;
-  const api={summarize,compact,dateKey:key};if(typeof module==='object'&&module.exports)module.exports=api;else ns.__AGY_KIT_USAGE__=api;
+  const api={summarize,compact,dateKey:key,fmtUsd,groupModels};if(typeof module==='object'&&module.exports)module.exports=api;else ns.__AGY_KIT_USAGE__=api;
 })(typeof window==='object'?window:globalThis);

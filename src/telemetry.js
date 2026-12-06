@@ -3,6 +3,8 @@
   'use strict';
   const ns = root[Symbol.for('agy.kit')] || root;
   const insights = typeof module === 'object' && module.exports ? require('./session-insights') : (ns.__AGY_KIT_INSIGHTS__ || root.__AGY_KIT_INSIGHTS__);
+  const pricingApi = typeof module === 'object' && module.exports ? require('./pricing-catalog') : (ns.__AGY_KIT_PRICING__ || root.__AGY_KIT_PRICING__);
+  const calcCost = (model, input, output, cache, cacheCreate, at = 0) => pricingApi?.calculateRecordCost ? pricingApi.calculateRecordCost({ model, input, output, cache, cacheCreate, at }) : { priced: false, usd: 0, savedUsd: 0 };
   const number = value => value === undefined || value === null ? null : Number.isFinite(Number(value)) ? Number(value) : null;
   function seconds(value) {
     if (typeof value === 'string' && value.endsWith('s')) return number(value.slice(0, -1));
@@ -28,6 +30,7 @@
       quota: { percent: null, percentRounded: null, windowLabel: '5h 限额', resetCountdown: null, weeklyPercent: null, weeklyPercentRounded: null, weeklyResetCountdown: null, matchedGroup: null, groups: [] },
       timing: { ttft: null },
       turnStats: { outputTokens: null, thinkingTokens: null, cacheReadTokens: null },
+      costStats: { turnUsd: null, turnSavedUsd: null, sessionUsd: 0, sessionSavedUsd: 0, priced: false, partial: false },
       recentTurns: [],
       sessionStats: { totalTokens: 0, turns: 0, avgSpeedTps: null, avgTtft: null } };
   }
@@ -47,13 +50,18 @@
   function parseQuota(modelName, config, quotaGroups) {
     const groups = (Array.isArray(quotaGroups) ? quotaGroups : []).map(g => ({
       name: g.displayName || '',
+      groupId: g.groupId || '',
+      description: g.description || '',
       buckets: (g.buckets || []).map(b => ({ b, frac: extractFraction(b, true) })).filter(x => x.frac !== null).map(({ b, frac }) => {
         const win = b.window || (/weekly/i.test(b.bucketId || b.displayName || '') ? 'weekly' : '5h');
+        const resetMs = timestamp(b.resetTime);
         return {
           window: win,
+          bucketId: b.bucketId || '',
           label: win === 'weekly' ? '周限额' : '5h 限额',
           percent: Number((frac * 100).toFixed(1)),
           percentRounded: Math.round(frac * 100),
+          resetTimeMs: Number.isFinite(resetMs) ? resetMs : null,
           resetCountdown: formatCountdown(b.resetTime)
         };
       }).sort((a, b) => (a.window === '5h' ? -1 : 1) - (b.window === '5h' ? -1 : 1))
@@ -173,11 +181,9 @@
     const totalPrompt = (input || 0) + cached + cacheCreate;
     state.composition.cacheHitRatio = promptReported && totalPrompt > 0
       ? `${(cached / totalPrompt * 100).toFixed(1)}%` : '未上报';
-    state.turnStats = {
-      outputTokens: promptReported || output > 0 ? output : null,
-      thinkingTokens: thinkingOutput,
-      cacheReadTokens: promptReported ? cached : null
-    };
+    const tc = promptReported ? calcCost(state.modelName, input || 0, output, cached, cacheCreate) : { priced: false, usd: 0, savedUsd: 0 };
+    state.costStats = { turnUsd: tc.priced ? tc.usd : null, turnSavedUsd: tc.priced ? tc.savedUsd : null, sessionUsd: 0, sessionSavedUsd: 0, priced: tc.priced, partial: false };
+    state.turnStats = { outputTokens: promptReported || output > 0 ? output : null, thinkingTokens: thinkingOutput, cacheReadTokens: promptReported ? cached : null };
     if (detailed && context?.tokenBreakdown?.groups?.length) {
       const c = state.composition;
       for (const g of context.tokenBreakdown.groups) {
@@ -297,24 +303,12 @@
           const totalSec = (ttft || 0) + (stream || 0);
           const speedTps = output > 0 && totalSec > 0 ? Number((output / totalSec).toFixed(1)) : null;
           const stepIdx = r?.stepIndices?.at(-1);
+          const tc = calcCost(cm?.modelDisplayName || cm?.model || '', input, output, cacheRead, cacheCreate);
           return {
-            index: idx,
-            stepIdx: Number.isInteger(stepIdx) ? stepIdx : null,
-            model: cm?.modelDisplayName || cm?.model || '',
-            label: '',
-            ttft: ttft === null ? null : Number(ttft.toFixed(2)),
-            streamSec: stream === null ? null : Number(stream.toFixed(2)),
-            durationSec: totalSec > 0 ? Number(totalSec.toFixed(2)) : null,
-            speedTps,
-            input: number(u.inputTokens) !== null ? input : null,
-            cacheRead: number(u.cacheReadTokens) !== null ? cacheRead : null,
-            cacheCreate: number(u.cacheCreationTokens) !== null ? cacheCreate : null,
-            output: number(u.outputTokens) !== null ? output : null,
-            thinking,
-            promptTotal,
-            contextUsed,
-            totalTokens,
-            isCompression: false
+            index: idx, stepIdx: Number.isInteger(stepIdx) ? stepIdx : null, model: cm?.modelDisplayName || cm?.model || '', label: '',
+            ttft: ttft === null ? null : Number(ttft.toFixed(2)), streamSec: stream === null ? null : Number(stream.toFixed(2)), durationSec: totalSec > 0 ? Number(totalSec.toFixed(2)) : null, speedTps,
+            input: number(u.inputTokens) !== null ? input : null, cacheRead: number(u.cacheReadTokens) !== null ? cacheRead : null, cacheCreate: number(u.cacheCreationTokens) !== null ? cacheCreate : null, output: number(u.outputTokens) !== null ? output : null, thinking,
+            promptTotal, contextUsed, totalTokens, costUsd: tc.priced ? tc.usd : null, savedUsd: tc.priced ? tc.savedUsd : null, isCompression: false
           };
         };
         const id = sessionId === undefined ? location.pathname.match(/^\/c\/([a-f0-9-]{36})(?:\/|$)/i)?.[1] || null : sessionId;
@@ -429,7 +423,7 @@
           next.liveEstimate = progress.liveEstimate;
           if (progress.running) next.speedTps = progress.speedTps || 0;
           next.compression = entry.compression || null;
-          let sessionTotal = 0, spdSum = 0, spdCnt = 0, ttftSum = 0, ttftCnt = 0, prevCtx = null;
+          let sessionTotal = 0, spdSum = 0, spdCnt = 0, ttftSum = 0, ttftCnt = 0, prevCtx = null, sUsd = 0, sSaved = 0, sPriced = 0, sUnpriced = 0;
           if (entry.rowTokens) {
             for (const v of entry.rowTokens.values()) sessionTotal += v;
           }
@@ -440,8 +434,10 @@
             if (t.contextUsed) prevCtx = t.contextUsed;
             if (Number.isFinite(t.speedTps) && t.speedTps > 0) { spdSum += t.speedTps; spdCnt += 1; }
             if (Number.isFinite(t.ttft)) { ttftSum += t.ttft; ttftCnt += 1; }
+            if (Number.isFinite(t.costUsd)) { sUsd += t.costUsd; sSaved += t.savedUsd || 0; sPriced += 1; } else if (t.totalTokens > 0) sUnpriced += 1;
           }
           next.recentTurns = orderedTurns.slice(-50);
+          next.costStats = { ...next.costStats, sessionUsd: sUsd, sessionSavedUsd: sSaved, priced: sPriced > 0, partial: sPriced > 0 && sUnpriced > 0 };
           next.sessionStats = {
             totalTokens: sessionTotal,
             turns: entry.count || 0,
@@ -480,7 +476,7 @@
       reanalyze(target, modules, selectedModel = null) {
         const cached = activeId ? cache.get(activeId) : null;
         const next = analyze(cached?.row || null, quotaState.configs, modules.contextDetailed, selectedModel, quotaState.quotaGroups, cached?.stepLabels, cached?.validRow || null);
-        for (const key of ['running', 'liveEstimate', 'compression', 'sessionStats', 'recentTurns', 'error', 'retryAt', 'archiveError', 'archiveRetryAt']) next[key] = target[key];
+        for (const key of ['running', 'liveEstimate', 'compression', 'sessionStats', 'costStats', 'recentTurns', 'error', 'retryAt', 'archiveError', 'archiveRetryAt']) next[key] = target[key];
         if (target.liveEstimate) next.speedTps = target.speedTps;
         if (!modules.quotaPool) next.quotaReady = false;
         Object.assign(target, next);

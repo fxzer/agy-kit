@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const readline = require('readline');
+const { calculateRecordCost, loadPricingOverrides } = require('./pricing-catalog');
 const numeric = value => Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
 const dateKey = value => { const d = new Date(value); return Number.isNaN(d.getTime()) ? null : `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
 function normalize(event, { session, source, line }) {
@@ -53,7 +54,7 @@ function parseAnnotationTitle(text) {
 }
 class HistoryStore {
   constructor({ home = os.homedir(), stateDir = path.join(home,'.gemini/agy-kit') } = {}) {
-    this.home = home; this.file = path.join(stateDir, 'usage-records.json'); this.cache = new Map(); this.titleCache = new Map(); this.pending = null;
+    this.home = home; this.stateDir = stateDir; this.file = path.join(stateDir, 'usage-records.json'); this.cache = new Map(); this.titleCache = new Map(); this.collectPending = null;
   }
   async record(records) {
     // 只保存计数和模型标识，不落盘对话正文。
@@ -76,8 +77,12 @@ class HistoryStore {
     const temp = this.file+'.tmp'; await fs.promises.writeFile(temp,JSON.stringify([...rows.values()]),{mode:0o600}); await fs.promises.rename(temp,this.file);
   }
   async scan(extraMeta) {
-    if (this.pending) return this.pending;
-    this.pending = this.read(extraMeta).finally(()=>{this.pending=null;}); return this.pending;
+    return this.read(extraMeta);
+  }
+  async collectRecords() {
+    if (this.collectPending) return this.collectPending;
+    this.collectPending = this._collectRecords().finally(() => { this.collectPending = null; });
+    return this.collectPending;
   }
   async readAnnotationTitle(sessionId) {
     if (!/^[a-f\d-]{36}$/i.test(sessionId)) return '';
@@ -92,7 +97,7 @@ class HistoryStore {
     if (this.titleCache.size > 1024) this.titleCache.delete(this.titleCache.keys().next().value);
     return title;
   }
-  async read(extraMeta) {
+  async _collectRecords() {
     const rows = new Map(), warnings = [], files=[];
     const walk = async (dir, source, base, depth=0) => {
       if (depth>8) {warnings.push('部分目录超过扫描深度'); return;}
@@ -119,8 +124,13 @@ class HistoryStore {
       for(const r of cached.records){const prev=rows.get(r.id);if(!prev||r.output>=prev.output)rows.set(r.id,r);}
     }
     try { const own=JSON.parse(await fs.promises.readFile(this.file,'utf8'));mergeArchive(rows,own); } catch(e){if(e.code!=='ENOENT')warnings.push('用量归档无法读取');}
+    return { records: [...rows.values()], warnings, filesCount: files.length };
+  }
+  async read(extraMeta) {
+    const collected = await this.collectRecords();
+    const warnings = collected.warnings;
     const daily = new Map(), totals={input:0,output:0,cache:0,cacheCreate:0,requests:0};
-    const result=[...rows.values()];
+    const result = collected.records;
     const sessionMeta = new Map();
     const safeExtra = extraMeta && typeof extraMeta === 'object' && !Array.isArray(extraMeta) ? extraMeta : null;
     for (const r of result) {
@@ -146,9 +156,11 @@ class HistoryStore {
       }));
     }
     const models = new Map(), projects = new Map(), sessions = new Map(), byDate = new Map();
+    const overrides = loadPricingOverrides(this.home, this.stateDir);
     for(const r of result) {
       const tok = r.input+r.output+r.cache+r.cacheCreate;
-      const model = r.model || '模型未记录'; const group = models.get(model) || {name:model,tokens:0,requests:0};group.tokens+=tok;group.requests++;models.set(model,group);
+      const cost = calculateRecordCost(r, overrides);
+      const model = r.model || '模型未记录'; const group = models.get(model) || {name:model,tokens:0,requests:0,usd:0,savedUsd:0,priced:false};group.tokens+=tok;group.requests++;group.usd+=cost.usd;group.savedUsd+=cost.savedUsd;group.priced=group.priced||cost.priced;models.set(model,group);
       const meta = sessionMeta.get(r.session) || {};
       const projName = r.project || meta.project || '未归类项目';
       const proj = projects.get(projName) || { name: projName, tokens: 0, requests: 0, sessionIds: new Set() };
@@ -161,8 +173,11 @@ class HistoryStore {
         sessions.set(r.session, sess);
       }
       let bucket = byDate.get(r.date);
-      if (!bucket) { bucket = { models: new Map(), projects: new Map(), sessions: new Map() }; byDate.set(r.date, bucket); }
+      if (!bucket) { bucket = { models: new Map(), modelCosts: new Map(), projects: new Map(), sessions: new Map() }; byDate.set(r.date, bucket); }
       bucket.models.set(model, (bucket.models.get(model) || 0) + tok);
+      const mc = bucket.modelCosts.get(model) || { usd: 0, savedUsd: 0, priced: false, requests: 0 };
+      mc.usd += cost.usd; mc.savedUsd += cost.savedUsd; mc.priced = mc.priced || cost.priced; mc.requests += 1;
+      bucket.modelCosts.set(model, mc);
       const dp = bucket.projects.get(projName) || { tokens: 0, requests: 0, sessionIds: new Set() };
       dp.tokens += tok; dp.requests++; if (r.session) dp.sessionIds.add(r.session);
       bucket.projects.set(projName, dp);
@@ -180,11 +195,12 @@ class HistoryStore {
     for (const [date, b] of byDate) {
       dailyDetails[date] = {
         models: Object.fromEntries(b.models),
+        modelCosts: Object.fromEntries(b.modelCosts),
         projects: Object.fromEntries([...b.projects.entries()].map(([k, v]) => [k, { tokens: v.tokens, requests: v.requests, sessions: [...v.sessionIds] }])),
         sessions: Object.fromEntries(b.sessions)
       };
     }
-    return {models:[...models.values()].sort((a,b)=>b.tokens-a.tokens),projects:topProjects,sessions:topSessions,dailyDetails,daily:[...daily.values()].sort((a,b)=>a.date.localeCompare(b.date)),totals,records:result.sort((a,b)=>b.date.localeCompare(a.date)).slice(0,500),warnings:[...new Set(warnings)],files:files.length,scope:'仅统计本机客户端可读取的用量记录',scannedAt:Date.now()};
+    return {models:[...models.values()].sort((a,b)=>b.tokens-a.tokens),projects:topProjects,sessions:topSessions,dailyDetails,daily:[...daily.values()].sort((a,b)=>a.date.localeCompare(b.date)),totals,records:result.sort((a,b)=>b.date.localeCompare(a.date)).slice(0,500),warnings:[...new Set(warnings)],files:collected.filesCount,scope:'仅统计本机客户端可读取的用量记录',scannedAt:Date.now()};
   }
 }
 module.exports={HistoryStore,normalize,dateKey,mergeArchive};

@@ -9,6 +9,14 @@
     if (n >= 1e3) return `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K`;
     return String(Math.round(n));
   };
+  const fmtUsd = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) return '--';
+    if (n > 0 && n < 0.005) return '<$0.01';
+    if (n < 10) return `$${n.toFixed(2)}`;
+    if (n < 100) return `$${n.toFixed(1)}`;
+    return `$${Math.round(n)}`;
+  };
   const shortModel = (m) => String(m || '未知模型').replace(/^Gemini\s+/i, 'G').replace(/\s+\((High|Medium|Low)\)$/i, (_, t) => `·${t[0]}`);
   const STEP_ZH = {
     PLANNER_RESPONSE: '助手回复', USER_INPUT: '用户提问', SYSTEM_MESSAGE: '系统消息', CHECKPOINT: '检查点摘要',
@@ -61,12 +69,13 @@
       const map = new Map();
       for (const t of this.turns) {
         const key = String(t.model || '未知模型');
-        const g = map.get(key) || { model: key, count: 0, spdSum: 0, spdCnt: 0, ttftSum: 0, ttftCnt: 0, outSum: 0, cacheSum: 0, promptSum: 0 };
+        const g = map.get(key) || { model: key, count: 0, spdSum: 0, spdCnt: 0, ttftSum: 0, ttftCnt: 0, outSum: 0, cacheSum: 0, promptSum: 0, costSum: 0, savedSum: 0, costCnt: 0 };
         g.count++;
         if (Number.isFinite(t.speedTps) && t.speedTps > 0) { g.spdSum += t.speedTps; g.spdCnt++; }
         if (Number.isFinite(t.ttft)) { g.ttftSum += t.ttft; g.ttftCnt++; }
         if (Number.isFinite(t.output)) g.outSum += t.output;
         if (t.promptTotal > 0 && Number.isFinite(t.cacheRead)) { g.cacheSum += t.cacheRead; g.promptSum += t.promptTotal; }
+        if (Number.isFinite(t.costUsd)) { g.costSum += t.costUsd; g.savedSum += t.savedUsd || 0; g.costCnt++; }
         map.set(key, g);
       }
       return [...map.values()].map(g => ({
@@ -75,7 +84,9 @@
         avgSpeed: g.spdCnt ? Number((g.spdSum / g.spdCnt).toFixed(1)) : null,
         avgTtft: g.ttftCnt ? Number((g.ttftSum / g.ttftCnt).toFixed(2)) : null,
         output: g.outSum,
-        cachePct: g.promptSum > 0 ? Math.round((g.cacheSum / g.promptSum) * 100) : null
+        cachePct: g.promptSum > 0 ? Math.round((g.cacheSum / g.promptSum) * 100) : null,
+        costUsd: g.costCnt > 0 ? g.costSum : null,
+        savedUsd: g.costCnt > 0 ? g.savedSum : null
       })).sort((a, b) => b.count - a.count || (b.avgSpeed || 0) - (a.avgSpeed || 0));
     }
 
@@ -129,7 +140,7 @@
                 </div>
                 <div class="flex items-center justify-between gap-2 font-mono text-muted-foreground" style="font-size:0.65rem">
                   <span>${m.count} 轮 · 首字 ${ttft} · 缓存 <span style="color:${cacheColor(m.cachePct)}">${cachePct}</span></span>
-                  <span>输出 <strong class="text-foreground font-medium">${fmtTok(m.output)}</strong></span>
+                  <span>输出 <strong class="text-foreground font-medium">${fmtTok(m.output)}</strong>${Number.isFinite(m.costUsd) ? ` · <strong class="text-foreground font-medium" title="缓存节省 ${fmtUsd(m.savedUsd)}">${fmtUsd(m.costUsd)}</strong>` : ''}</span>
                 </div>
               </div>`;
             }).join('')}
@@ -172,7 +183,7 @@
                     </div>
                     <div class="flex items-center justify-between gap-2 font-mono text-muted-foreground" style="font-size:0.65rem">
                       <span>上下文 <span class="text-foreground/85">${fmtTok(t.contextUsed || t.promptTotal)}</span> · 缓存 <span class="font-medium" style="color:${cacheCol}">${cachePct}</span></span>
-                      <span>输出 <span class="text-foreground/85 font-medium">${fmtTok(t.output)}</span></span>
+                      <span>输出 <span class="text-foreground/85 font-medium">${fmtTok(t.output)}</span>${Number.isFinite(t.costUsd) ? ` · <span class="text-foreground/85 font-medium" title="缓存节省 ${fmtUsd(t.savedUsd)}">${fmtUsd(t.costUsd)}</span>` : ''}</span>
                     </div>
                     ${open ? `
                     <div class="flex flex-col gap-1.5 pt-1.5 mt-1 border-t border-border/35 font-mono text-muted-foreground" style="font-size:0.625rem">
@@ -194,6 +205,7 @@
                         <span>思考: <strong style="color:${THEME_PRIMARY}">${fmtTok(t.thinking)}</strong></span>
                         <span>总耗时: <strong style="color:${ttftCol}">${Number.isFinite(t.durationSec) ? `${t.durationSec}s` : '--'}</strong></span>
                         <span>合计: <strong class="text-foreground font-medium">${fmtTok(t.totalTokens)}</strong></span>
+                        ${Number.isFinite(t.costUsd) ? `<span>费用: <strong class="text-foreground font-medium">${fmtUsd(t.costUsd)}</strong></span><span>缓存省: <strong style="color:${THEME_SUCCESS}">${fmtUsd(t.savedUsd)}</strong></span>` : ''}
                       </div>
                     </div>` : ''}
                   </div>`;
@@ -201,10 +213,13 @@
             </div>`;
           })();
 
+      const totalCost = this.turns.reduce((s, t) => s + (Number.isFinite(t.costUsd) ? t.costUsd : 0), 0);
+      const totalSaved = this.turns.reduce((s, t) => s + (Number.isFinite(t.savedUsd) ? t.savedUsd : 0), 0);
+      const hasCost = this.turns.some(t => Number.isFinite(t.costUsd));
       this.host.innerHTML = `
         <div class="agy-kit-section-card" style="gap:7px">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-mono text-muted-foreground truncate">共 ${this.stats.turns || this.turns.length} 轮 · 均速 <strong class="font-medium" style="color:${speedColor(avgSpdNum)}">${avgSpd}</strong> · 首字 <strong class="text-foreground font-medium">${avgTtft}</strong></span>
+            <span class="text-xs font-mono text-muted-foreground truncate" title="${hasCost ? `累计等效费用 ${fmtUsd(totalCost)} · 缓存节省 ${fmtUsd(totalSaved)}` : ''}">共 ${this.stats.turns || this.turns.length} 轮 · 均速 <strong class="font-medium" style="color:${speedColor(avgSpdNum)}">${avgSpd}</strong> · 首字 <strong class="text-foreground font-medium">${avgTtft}</strong>${hasCost ? ` · <strong class="text-foreground font-medium">${fmtUsd(totalCost)}</strong>` : ''}</span>
             <div role="group" aria-label="调用明细视图" class="flex rounded-full p-0.5 bg-secondary shrink-0">
               ${segBtn('data-agy-call-view', 'steps', '按步', this.view === 'steps')}
               ${segBtn('data-agy-call-view', 'models', '按模型', this.view === 'models')}
