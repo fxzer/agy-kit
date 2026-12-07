@@ -14,4 +14,7 @@ test('本地服务拒绝无令牌与非客户端来源，仅返回统计数据',
  assert.equal(saved.modules.inlineUndo,true);
  assert.equal((await post('/settings','https://127.0.0.1:1234',service.config.token,{modules:{inlineUndo:true},quotaDisplay:'ring'})).status,400);
  assert.equal((await post('/record','https://127.0.0.1:1234',service.config.token,{records:'no'})).status,400);
+ assert.equal((await post('/fonts','https://127.0.0.1:1234','wrong')).status,403);
+ const fontsRes=await post('/fonts','https://127.0.0.1:1234',service.config.token);assert.equal(fontsRes.status,200);
+ const fontsJson=await fontsRes.json();assert.ok(Array.isArray(fontsJson.fonts));
 });

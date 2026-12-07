@@ -19,6 +19,7 @@ function backend(healthBuild, daemon = true) {
       if (name === './history-store') return { HistoryStore: class {} };
       if (name === './settings-store') return {};
       if (name === './quota-estimator') return { estimateQuotaPools: () => ({ estimates: [] }) };
+      if (name === './font-catalog') return { getSystemFonts: () => [] };
       return require(name);
     }
   });

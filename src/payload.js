@@ -21,6 +21,7 @@
   const inlineUndoCtor = ns.__AGY_KIT_INLINE_UNDO__ || window.__AGY_KIT_INLINE_UNDO__;
   const folderStatusCtor = ns.__AGY_KIT_FOLDER_STATUS__ || window.__AGY_KIT_FOLDER_STATUS__;
   const recentSectionCtor = ns.__AGY_KIT_RECENT_SECTION__ || window.__AGY_KIT_RECENT_SECTION__;
+  const terminalFontApi = ns.__AGY_KIT_TERMINAL_FONT__ || window.__AGY_KIT_TERMINAL_FONT__;
   const bridgeClient = () => ns.__AGY_KIT_BRIDGE_CLIENT__ || window.__AGY_KIT_BRIDGE_CLIENT__;
 
   // 卸载旧版 agy-kit 实例，避免重复挂载
@@ -70,7 +71,7 @@
       this.mounted = false;
       this.lastModel = null;
       this.onOutside = e => {
-        if (!this.root?.contains(e.target) && !this.hud?.contains(e.target)) this.hideHUD();
+        if (!this.root?.contains(e.target) && !this.hud?.contains(e.target) && !e.target?.closest?.('[data-agy-term-dropdown]')) this.hideHUD();
       };
       this.onEscape = e => {
         if (e.key === 'Escape' && this.hudOpen) {
@@ -454,6 +455,7 @@
     hideHUD() {
       const hud = this.hud;
       if (hud) hud.style.display = 'none';
+      ns.__AGY_KIT_TERMINAL_FONT_PICKER__?.removeAllDropdowns?.();
       this.reports?.suspend();
       this.hudOpen = false;
       this.root?.setAttribute('aria-expanded', 'false');
@@ -779,6 +781,7 @@
         this.callsPanel?.update(this.telemetry.recentTurns, this.telemetry.sessionStats);
       }
       if (nextTab === 'settings') this.renderHUDSettings();
+      else ns.__AGY_KIT_TERMINAL_FONT_PICKER__?.removeAllDropdowns?.();
     }
 
     updateHudStatus() {
@@ -864,8 +867,14 @@
         ['history', '使用统计', '自动记录客户端用量、热力图、趋势曲线与排行'],
         ['inlineUndo', '原地撤回编辑', '点击撤回后就近确认并原地重编，保留附件与回滚'],
         ['recentSection', '侧边栏最近任务', '在项目列表顶部展示最近 5/10 条对话，待处理与进行中置顶'],
-        ['folderStatus', '折叠项目角标', '项目折叠时在右侧汇总已完成（未读）、运行中与待处理状态']
+        ['folderStatus', '折叠项目角标', '项目折叠时在右侧汇总已完成（未读）、运行中与待处理状态'],
+        ['terminalFont', '终端 Nerd Font', '替换内置终端字体并自动重算行列，正常显示 Powerline 与图标']
       ];
+      const termFontMod = (typeof terminalFontApi !== 'undefined' ? terminalFontApi : null) || ns.__AGY_KIT_TERMINAL_FONT__;
+      const termPickerMod = ns.__AGY_KIT_TERMINAL_FONT_PICKER__;
+      const termFont = cfg.terminalFontFamily || termFontMod?.DEFAULT_TERMINAL_FONT_FAMILY || "'JetBrainsMono Nerd Font', monospace";
+      const termSize = Number(cfg.terminalFontSize) || 13;
+      const termConfigSlot = cfg.modules.terminalFont ? `<div data-agy-term-picker-host></div>` : '';
       settingsPane.innerHTML = `
         <div class="agy-kit-section-card" style="gap:0">
           <div class="text-foreground font-medium text-xs" style="padding-bottom:8px">功能模块</div>
@@ -885,9 +894,31 @@
             }).join('')}
           </div>
         </div>
+        ${termConfigSlot}
         <div class="text-muted-foreground/80 px-1" style="font-size:0.6875rem">设置自动保存到本地，跨客户端重启自动生效；按 Esc 或点击外部关闭面板。</div>`;
       for (const b of settingsPane.querySelectorAll('[data-agy-quick-mod]')) {
         b.onclick = (e) => { e.stopPropagation(); const k = b.dataset.agyQuickMod; store.setModule(k, !store.config.modules[k]); };
+      }
+      const pickerHost = settingsPane.querySelector('[data-agy-term-picker-host]');
+      termPickerMod?.removeAllDropdowns?.();
+      if (pickerHost && termPickerMod?.mountTerminalFontPicker) {
+        const pickerCtrl = termPickerMod.mountTerminalFontPicker({
+          host: pickerHost,
+          fontFamily: termFont,
+          fontSize: termSize,
+          bridgeClient: typeof bridgeClient === 'function' ? bridgeClient() : null,
+          onSelectFont: next => store.setTerminalFont?.({ fontFamily: next }),
+          onSelectSize: next => store.setTerminalFont?.({ fontSize: next })
+        });
+        if (this.hud) {
+          this.hud.__agyTermPickerCtrl = pickerCtrl;
+          if (!this.hud.__agyTermScrollBound) {
+            this.hud.__agyTermScrollBound = true;
+            this.hud.addEventListener('scroll', () => {
+              if (this.activeTab === 'settings') this.hud.__agyTermPickerCtrl?.reposition?.();
+            }, { passive: true });
+          }
+        }
       }
     }
   }
@@ -901,6 +932,10 @@
       this.inlineUndo = new inlineUndoCtor();
       this.folderStatus = folderStatusCtor ? new folderStatusCtor() : null;
       this.recentSection = recentSectionCtor ? new recentSectionCtor() : null;
+      this.terminalFont = terminalFontApi?.TerminalFontModule ? new terminalFontApi.TerminalFontModule({
+        fontFamily: store.config.terminalFontFamily,
+        fontSize: store.config.terminalFontSize
+      }) : null;
       this.unsubscribe = null;
       this.syncTimer = null;
     }
@@ -915,14 +950,15 @@
         }, 150);
       });
       this.paneObserver.observe(document.body, { childList: true, subtree: true });
-      this.applyModules(store.config.modules);
+      this.applyModules(store.config);
       this.unsubscribe = store.subscribe((cfg) => {
-        this.applyModules(cfg.modules);
+        this.applyModules(cfg);
       });
       console.log('✨ [agy-kit] 顶部状态胶囊套件已启动');
     }
 
-    applyModules(modules) {
+    applyModules(cfg) {
+      const modules = cfg?.modules || cfg || {};
       this.syncPanes();
       for (const pane of this.panes.values()) {
         if (pane.hudOpen) pane.renderHUDContent();
@@ -937,6 +973,14 @@
       if (this.recentSection) {
         if (modules.recentSection !== false) this.recentSection.mount();
         else this.recentSection.unmount();
+      }
+      if (this.terminalFont) {
+        this.terminalFont.setConfig({
+          fontFamily: cfg?.terminalFontFamily,
+          fontSize: cfg?.terminalFontSize
+        });
+        if (modules.terminalFont) this.terminalFont.mount();
+        else this.terminalFont.unmount();
       }
     }
 
@@ -956,6 +1000,7 @@
       for (const pane of this.panes.values()) pane.onDomSync();
       if (store.config.modules.folderStatus !== false) this.folderStatus?.scheduleSync();
       if (store.config.modules.recentSection !== false) this.recentSection?.scheduleSync();
+      if (store.config.modules.terminalFont) this.terminalFont?.scheduleSync();
     }
 
     destroy() {
@@ -967,6 +1012,7 @@
       this.panes.clear();
       this.folderStatus?.unmount();
       this.recentSection?.unmount();
+      this.terminalFont?.unmount();
       this.inlineUndo.unmount();
       bridgeClient()?.destroy();
       const style = document.querySelector('#agy-kit-styles');

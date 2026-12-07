@@ -1,6 +1,7 @@
 (function () {
 'use strict';
   const ns = window[Symbol.for('agy.kit')] || window;
+  const DEFAULT_TERMINAL_FONT = "'JetBrainsMono Nerd Font', 'FiraMono Nerd Font', 'MesloLGS NF', 'Hack Nerd Font', ui-monospace, SFMono-Regular, Menlo, monospace";
   const DEFAULT_CONFIG = {
     modules: {
       capsule: true,          // 顶部标题栏状态胶囊（统一 HUD 入口）
@@ -9,8 +10,11 @@
       history: true,
       inlineUndo: false,      // 按需开启原地撤回编辑
       folderStatus: true,     // 折叠项目文件夹状态汇总提示
-      recentSection: true     // 侧边栏顶部最近任务（5/10 条）
-    }
+      recentSection: true,    // 侧边栏顶部最近任务（5/10 条）
+      terminalFont: false     // 按需开启内置终端 Nerd Font 字体覆盖
+    },
+    terminalFontFamily: DEFAULT_TERMINAL_FONT,
+    terminalFontSize: 13
   };
 
   class ConfigStore {
@@ -29,7 +33,14 @@
             if (Object.prototype.hasOwnProperty.call(rawModules, key)) modules[key] = rawModules[key];
           }
         }
-        return { modules };
+        const terminalFontFamily = typeof source?.terminalFontFamily === 'string' && source.terminalFontFamily.trim()
+          ? source.terminalFontFamily.trim()
+          : DEFAULT_CONFIG.terminalFontFamily;
+        const sizeNum = Number(source?.terminalFontSize);
+        const terminalFontSize = Number.isInteger(sizeNum) && sizeNum >= 10 && sizeNum <= 24
+          ? sizeNum
+          : DEFAULT_CONFIG.terminalFontSize;
+        return { modules, terminalFontFamily, terminalFontSize };
       };
       try {
         const disk = (ns.bridgeConfig || window.__AGY_KIT_BRIDGE_CONFIG__)?.settings;
@@ -57,12 +68,22 @@
       const client = ns.__AGY_KIT_BRIDGE_CLIENT__ || window.__AGY_KIT_BRIDGE_CLIENT__;
       if(!client)return;
       const snapshot={modules:{...this.config.modules}};
+      if(typeof this.config.terminalFontFamily==='string'&&this.config.terminalFontFamily.trim())snapshot.terminalFontFamily=this.config.terminalFontFamily.trim();
+      if(Number.isInteger(this.config.terminalFontSize))snapshot.terminalFontSize=this.config.terminalFontSize;
       this.persisting=(this.persisting||Promise.resolve()).catch(()=>{}).then(()=>client.call('/settings',snapshot,10000)).catch(error=>console.warn('[agy-kit] 设置未写入本地：',error.message));
     }
 
     setModule(key, enabled) {
       const nextModules = Object.assign({}, this.config.modules, { [key]: enabled });
       this.save({ modules: nextModules });
+    }
+
+    setTerminalFont({ fontFamily, fontSize } = {}) {
+      const patch = {};
+      if (typeof fontFamily === 'string' && fontFamily.trim()) patch.terminalFontFamily = fontFamily.trim();
+      const size = Number(fontSize);
+      if (Number.isInteger(size) && size >= 10 && size <= 24) patch.terminalFontSize = size;
+      if (Object.keys(patch).length) this.save(patch);
     }
 
     subscribe(fn) {
@@ -353,6 +374,80 @@
       gap: 4px;
       padding-top: 6px;
       border-top: 1px dashed color-mix(in srgb, var(--border, rgba(120,120,128,.22)) 55%, transparent);
+    }
+    .agy-kit-term-chip {
+      border: 1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.25)) 80%, transparent);
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.12)) 55%, transparent);
+      color: var(--muted-foreground);
+      border-radius: 9999px;
+      padding: 2px 8px;
+      font-size: 0.625rem;
+      line-height: 1.4;
+      cursor: pointer;
+      transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    }
+    .agy-kit-term-chip:hover { color: var(--foreground); }
+    .agy-kit-term-chip.is-active {
+      border-color: color-mix(in srgb, var(--primary, var(--cta, #007acc)) 65%, transparent);
+      background: color-mix(in srgb, var(--primary, var(--cta, #007acc)) 14%, transparent);
+      color: var(--primary, var(--cta, #007acc));
+      font-weight: 500;
+    }
+    .agy-kit-term-combo { position: relative; display: flex; flex-direction: column; }
+    .agy-kit-term-trigger {
+      display: flex; align-items: center; gap: 4px; padding: 2px 6px 2px 8px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--border, rgba(120,120,128,.28)) 85%, transparent);
+      background: color-mix(in srgb, var(--background, transparent) 75%, var(--secondary, rgba(120,120,128,.08)));
+    }
+    .agy-kit-term-trigger:focus-within { border-color: var(--primary, var(--cta, #007acc)); }
+    .agy-kit-term-input {
+      flex: 1; min-width: 0; padding: 2px 0; border: 0; background: transparent;
+      color: var(--foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.68rem; outline: none;
+    }
+    .agy-kit-term-arrow {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 20px; height: 20px; border: 0; border-radius: 6px; padding: 0;
+      background: transparent; color: var(--muted-foreground); cursor: pointer;
+    }
+    .agy-kit-term-arrow:hover { color: var(--foreground); background: var(--secondary, rgba(120,120,128,.16)); }
+    .agy-kit-term-dropdown {
+      box-sizing: border-box;
+      overflow-y: auto; overscroll-behavior: contain;
+      display: flex; flex-direction: column; gap: 2px; padding: 5px;
+      border-radius: 10px;
+      border: 1px solid var(--border, rgba(120,120,128,.32));
+      background: var(--background, #ffffff);
+      color: var(--foreground, #111827);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.12);
+    }
+    .agy-kit-term-opt {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      width: 100%; padding: 5px 7px; border: 0; border-radius: 6px; text-align: left;
+      background: transparent; color: var(--foreground); cursor: pointer;
+    }
+    .agy-kit-term-opt:hover, .agy-kit-term-opt.is-highlighted {
+      background: color-mix(in srgb, var(--primary, var(--cta, #007acc)) 14%, transparent);
+    }
+    .agy-kit-term-opt.is-selected .agy-kit-term-opt-name { color: var(--primary, var(--cta, #007acc)); font-weight: 600; }
+    .agy-kit-term-opt-main { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+    .agy-kit-term-opt-name { font-size: 0.6875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .agy-kit-term-opt-sample { font-size: 0.625rem; color: var(--muted-foreground); opacity: 0.9; }
+    .agy-kit-term-badge {
+      flex-shrink: 0; padding: 1px 5px; border-radius: 9999px; font-size: 0.5625rem; font-weight: 500;
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.16)) 85%, transparent);
+      color: var(--muted-foreground);
+    }
+    .agy-kit-term-badge[data-kind="nerd"] {
+      background: color-mix(in srgb, var(--primary, var(--cta, #007acc)) 16%, transparent);
+      color: var(--primary, var(--cta, #007acc));
+    }
+    .agy-kit-term-empty { padding: 8px; text-align: center; font-size: 0.65rem; color: var(--muted-foreground); }
+    .agy-kit-term-preview {
+      display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 7px;
+      background: color-mix(in srgb, var(--secondary, rgba(120,120,128,.12)) 55%, transparent);
+      font-size: 0.65rem; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
   `;
 

@@ -6,6 +6,11 @@ test('设置独立于客户端端口保存在私有文件，新进程读取同�
   // 旧版本遗留 quotaDisplay 字段在读取时自动忽略，不丢失已有模块开关
   fs.writeFileSync(file,JSON.stringify({modules:{inlineUndo:true},quotaDisplay:'ring'}));
   assert.deepEqual(settings.read(file),{modules:{inlineUndo:true}});
+  // 终端 Nerd Font 与字号配置持久化与边界校验
+  settings.write({modules:{terminalFont:true},terminalFontFamily:"'JetBrainsMono Nerd Font', monospace",terminalFontSize:14},file);
+  assert.deepEqual(settings.read(file),{modules:{terminalFont:true},terminalFontFamily:"'JetBrainsMono Nerd Font', monospace",terminalFontSize:14});
+  assert.throws(()=>settings.write({modules:{terminalFont:true},terminalFontFamily:'   '},file),/终端字体配置无效/);
+  assert.throws(()=>settings.write({modules:{terminalFont:true},terminalFontSize:99},file),/终端字号配置无效/);
 });
 test('本地配置优先于旧网页存储，快速切换按顺序保存最后状态',async()=>{
  const vm=require('vm'),calls=[];

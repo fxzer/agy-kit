@@ -8,8 +8,9 @@ const { HistoryStore } = require('./history-store');
 const { estimateQuotaPools } = require('./quota-estimator');
 const ORIGIN = /^https:\/\/127\.0\.0\.1:\d+$/;
 const settings=require('./settings-store');
+const fontCatalog=require('./font-catalog');
 // 进程加载时固定指纹；文件更新后，旧进程不能继续被当作最新后端复用。
-const build=crypto.createHash('sha256').update(Buffer.concat(['backend-service.js','history-store.js','settings-store.js','pricing-catalog.js','quota-estimator.js'].map(file=>fs.readFileSync(path.join(__dirname,file))))).digest('hex');
+const build=crypto.createHash('sha256').update(Buffer.concat(['backend-service.js','history-store.js','settings-store.js','pricing-catalog.js','quota-estimator.js','font-catalog.js'].map(file=>fs.readFileSync(path.join(__dirname,file))))).digest('hex');
 let singleton;
 async function start(options={}) {
   if(singleton)return singleton;
@@ -31,6 +32,7 @@ async function start(options={}) {
         const data=body?JSON.parse(body):{};
         if(req.url==='/shutdown' && options.daemon){send(200,{ok:true});server.close(()=>process.exit());return;}
         if(req.url==='/settings')return send(200,data.modules?settings.write(data,settingsFile):settings.read(settingsFile));
+        if(req.url==='/fonts')return send(200,{fonts:fontCatalog.getSystemFonts({refresh:!!data?.refresh})});
         if(req.url==='/health')return send(200,{ok:true,version:1,build});
         if(req.url==='/record'){
           if(!Array.isArray(data.records)||data.records.length>500)throw new Error('记录格式或数量无效');
