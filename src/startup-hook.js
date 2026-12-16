@@ -11,7 +11,7 @@
     if (!contents || contents.isDestroyed?.() || attached.has(contents)) return;
     attached.add(contents);
     async function inject() {
-      if (contents.isDestroyed() || !/^https:\/\/127\.0\.0\.1:\d+\//.test(contents.getURL())) return;
+      if (contents.isDestroyed() || !/^https?:\/\/127\.0\.0\.1:\d+\//.test(contents.getURL())) return;
       try {
         const payload = fs.readFileSync(path.join(process.resourcesPath, 'agy-kit-payload.js'), 'utf8');
         let config = null;

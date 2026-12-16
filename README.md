@@ -55,7 +55,7 @@ Google Antigravity 2.x（macOS 桌面端）零依赖原生增强套件，集成�
 
 ## 环境要求
 
-- macOS + [Antigravity](https://antigravity.google/) 桌面客户端（`/Applications/Antigravity.app`，已适配至 `2.34.0`）
+- macOS + [Antigravity](https://antigravity.google/) 桌面客户端（`/Applications/Antigravity.app`，已适配至 `2.41.1`，兼容 `http://` 与 `https://` 本地 Hub 来源）
 - Node.js 18+（零第三方依赖，无需 `npm install`）
 
 ## 安装与使用
@@ -154,7 +154,7 @@ agy-kit/
 `agy-kit` 仅在客户端本地展示与统计已有数据，**不涉及任何易触发平台风控的操作**：
 
 - **不碰鉴权与凭据**：不读取、拦截或修改 OAuth 登录态、Token、系统 Keychain 与 Cookie。
-- **不改主对话协议**：不篡改主对话请求参数（如上下文上限、模型参数）；仅在持久安装时对本地 `language_server` 的 626 字节标题系统提示词做等长替换并保留原文件备份，可随时 `restore` 还原。
+- **不改主对话协议**：不篡改主对话请求参数（如上下文上限、模型参数）；仅在持久安装时对本地 `language_server` 的 626 字节标题系统提示词做等长替换并保留原文件备份，可随时 `restore` 还原（注：`2.41.1+` 中走云端 `cloudproxy` 生成标题的会话不经过本地 `language_server`）。
 - **节制调用、遇错熔断**：
   - 配额接口跨分屏共享缓存，常规最小间隔 **3 分钟**、手动刷新 **15 秒**冷却；报错即进入 **10 至 30 分钟**指数退避（可在「偏好设置」中随时关闭）。
   - 对话轨迹仅读取本地语言服务器，**空闲时 0 轮询**，遇 `401 / 403 / 429` 立即熔断 **10 分钟**。

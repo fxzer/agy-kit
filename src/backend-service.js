@@ -6,7 +6,7 @@ const path = require('path');
 const os = require('os');
 const { HistoryStore } = require('./history-store');
 const { estimateQuotaPools } = require('./quota-estimator');
-const ORIGIN = /^https:\/\/127\.0\.0\.1:\d+$/;
+const ORIGIN = /^https?:\/\/127\.0\.0\.1:\d+$/;
 const settings=require('./settings-store');
 const fontCatalog=require('./font-catalog');
 // 进程加载时固定指纹；文件更新后，旧进程不能继续被当作最新后端复用。

@@ -10,7 +10,7 @@ const { inspectLanguageServer, formatZhTitleStatus, patchLanguageServer, default
 
 const DEFAULT_APP_BUNDLE = '/Applications/Antigravity.app';
 const DEFAULT_STATE_DIR = path.join(os.homedir(), '.gemini', 'agy-kit');
-const HOOK_MARKER = '/* AGY_KIT_STARTUP_HOOK_V8 */';
+const HOOK_MARKER = '/* AGY_KIT_STARTUP_HOOK_V9 */';
 
 function sha256(filePath) {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
@@ -67,7 +67,7 @@ function defaultSignApp(appBundle) {
 }
 
 function startupHookSha256() {
-  return crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'startup-hook.js'))).digest('hex');
+  return crypto.createHash('sha256').update(HOOK_MARKER + '\n' + fs.readFileSync(path.join(__dirname, 'startup-hook.js'), 'utf8')).digest('hex');
 }
 
 function patchMain(mainPath) {
@@ -77,11 +77,11 @@ function patchMain(mainPath) {
   if (anchorIndex < 0) throw new Error('当前 Antigravity 主进程入口与安装器预期不匹配，未修改客户端。');
   const existingMarkers = source.match(/\/\* AGY_KIT_STARTUP_HOOK_V\d+ \*\//g) || [];
   if (existingMarkers.length > 1) throw new Error('主进程中存在多个 agy-kit 启动钩子，拒绝自动更新。');
-  if (existingMarkers.length === 1 && source.includes(HOOK_MARKER)) return false;
   const hook = HOOK_MARKER + '\n' + fs.readFileSync(path.join(__dirname, 'startup-hook.js'), 'utf8') + '\n';
   if (existingMarkers.length === 1) {
     const markerIndex = source.indexOf(existingMarkers[0]);
     if (markerIndex < 0 || markerIndex > anchorIndex) throw new Error('旧版 agy-kit 启动钩子位置异常，拒绝自动更新。');
+    if (source.slice(markerIndex, anchorIndex) === hook) return false;
     fs.writeFileSync(mainPath, source.slice(0, markerIndex) + hook + source.slice(anchorIndex));
   } else {
     fs.writeFileSync(mainPath, source.slice(0, anchorIndex) + hook + source.slice(anchorIndex));

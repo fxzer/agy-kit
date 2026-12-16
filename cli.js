@@ -86,7 +86,7 @@ async function liveInject() {
   }
 
   const pages = await getActivePages(port);
-  const targets = pages.filter(p => p.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(p.url));
+  const targets = pages.filter(p => p.type === 'page' && /^https?:\/\/127\.0\.0\.1:\d+\//.test(p.url));
   if (targets.length === 0) {
     console.error('❌ 未找到有效的 Antigravity 主渲染窗口。');
     process.exit(1);
