@@ -20,7 +20,6 @@
   const quotaEstimatePanelApi = ns.__AGY_KIT_QUOTA_ESTIMATE_PANEL__ || window.__AGY_KIT_QUOTA_ESTIMATE_PANEL__;
   const inlineUndoCtor = ns.__AGY_KIT_INLINE_UNDO__ || window.__AGY_KIT_INLINE_UNDO__;
   const folderStatusCtor = ns.__AGY_KIT_FOLDER_STATUS__ || window.__AGY_KIT_FOLDER_STATUS__;
-  const recentSectionCtor = ns.__AGY_KIT_RECENT_SECTION__ || window.__AGY_KIT_RECENT_SECTION__;
   const terminalFontApi = ns.__AGY_KIT_TERMINAL_FONT__ || window.__AGY_KIT_TERMINAL_FONT__;
   const bridgeClient = () => ns.__AGY_KIT_BRIDGE_CLIENT__ || window.__AGY_KIT_BRIDGE_CLIENT__;
 
@@ -866,7 +865,6 @@
         ['quotaPool', '模型配额', '显示 5 小时与每周配额余量；关闭后停止请求配额接口'],
         ['history', '使用统计', '自动记录客户端用量、热力图、趋势曲线与排行'],
         ['inlineUndo', '原地撤回编辑', '点击撤回后就近确认并原地重编，保留附件与回滚'],
-        ['recentSection', '侧边栏最近任务', '在项目列表顶部展示最近 5/10 条对话，待处理与进行中置顶'],
         ['folderStatus', '折叠项目角标', '项目折叠时在右侧汇总已完成（未读）、运行中与待处理状态'],
         ['terminalFont', '终端 Nerd Font', '替换内置终端字体并自动重算行列，正常显示 Powerline 与图标']
       ];
@@ -931,7 +929,6 @@
       this.panes = new Map();
       this.inlineUndo = new inlineUndoCtor();
       this.folderStatus = folderStatusCtor ? new folderStatusCtor() : null;
-      this.recentSection = recentSectionCtor ? new recentSectionCtor() : null;
       this.terminalFont = terminalFontApi?.TerminalFontModule ? new terminalFontApi.TerminalFontModule({
         fontFamily: store.config.terminalFontFamily,
         fontSize: store.config.terminalFontSize
@@ -970,10 +967,6 @@
         if (modules.folderStatus !== false) this.folderStatus.mount();
         else this.folderStatus.unmount();
       }
-      if (this.recentSection) {
-        if (modules.recentSection !== false) this.recentSection.mount();
-        else this.recentSection.unmount();
-      }
       if (this.terminalFont) {
         this.terminalFont.setConfig({
           fontFamily: cfg?.terminalFontFamily,
@@ -999,7 +992,6 @@
       }
       for (const pane of this.panes.values()) pane.onDomSync();
       if (store.config.modules.folderStatus !== false) this.folderStatus?.scheduleSync();
-      if (store.config.modules.recentSection !== false) this.recentSection?.scheduleSync();
       if (store.config.modules.terminalFont) this.terminalFont?.scheduleSync();
     }
 
@@ -1011,7 +1003,6 @@
       for (const pane of this.panes.values()) pane.unmount();
       this.panes.clear();
       this.folderStatus?.unmount();
-      this.recentSection?.unmount();
       this.terminalFont?.unmount();
       this.inlineUndo.unmount();
       bridgeClient()?.destroy();

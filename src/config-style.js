@@ -10,7 +10,6 @@
       history: true,
       inlineUndo: false,      // 按需开启原地撤回编辑
       folderStatus: true,     // 折叠项目文件夹状态汇总提示
-      recentSection: true,    // 侧边栏顶部最近任务（5/10 条）
       terminalFont: false     // 按需开启内置终端 Nerd Font 字体覆盖
     },
     terminalFontFamily: DEFAULT_TERMINAL_FONT,

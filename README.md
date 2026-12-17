@@ -19,9 +19,9 @@ Google Antigravity 2.x（macOS 桌面端）零依赖原生增强套件，集成�
   </tr>
 </table>
 
-### 侧边栏增强（最近任务 & 折叠项目角标）
+### 侧边栏增强（折叠项目角标）
 
-<img src="assets/sidebar-status.png" alt="侧边栏最近任务与折叠项目状态角标" width="320">
+<img src="assets/sidebar-status.png" alt="侧边栏折叠项目状态角标" width="320">
 
 ### 使用统计与偏好设置
 
@@ -138,7 +138,6 @@ agy-kit/
 │   ├── inline-undo.js          # 原地撤回编辑与占位同步
 │   ├── native-undo.js          # 原生撤回状态解析与回滚桥接
 │   ├── folder-status.js        # 折叠项目状态聚合与角标渲染
-│   ├── recent-section.js       # 侧边栏顶部「最近任务」区块
 │   ├── terminal-font.js        # 内置终端 Nerd Font 热更新、行列重算与无损还原
 │   ├── terminal-font-picker.js # Portal 模糊搜索字体下拉选择器与样本预览
 │   ├── persistence.js          # ASAR 持久注入、备份校验与 macOS 签名
@@ -158,7 +157,7 @@ agy-kit/
 - **节制调用、遇错熔断**：
   - 配额接口跨分屏共享缓存，常规最小间隔 **3 分钟**、手动刷新 **15 秒**冷却；报错即进入 **10 至 30 分钟**指数退避（可在「偏好设置」中随时关闭）。
   - 对话轨迹仅读取本地语言服务器，**空闲时 0 轮询**，遇 `401 / 403 / 429` 立即熔断 **10 分钟**。
-  - 侧边栏状态与最近任务纯读前端内存，**0 网络请求**。
+  - 侧边栏状态纯读前端内存，**0 网络请求**。
 - **支持免改盘运行**：不希望改动客户端 `app.asar` / `language_server` 与本地自签名时，可仅使用 `node cli.js live` 热挂载（不含中文标题源头补丁）。
 
 ## 隐私与存储
