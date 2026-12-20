@@ -208,10 +208,20 @@
     return `<span aria-hidden="true" class="relative inline-flex items-center justify-center shrink-0" style="width:1em;height:1em">${glyph}<span class="absolute rounded-full" style="width:5px;height:5px;top:0;right:0;background:var(--warning, #f59e0b)"></span></span>`;
   }
 
-  function findSidebarBindings() {
+  const sidebarBindingsCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+  const SIDEBAR_BINDINGS_TTL_MS = 1500;
+
+  function findSidebarBindings(forceFresh = false) {
     if (typeof document !== 'object') return null;
     const sidebar = document.querySelector('[data-testid="conversation-list-sidebar"]');
     if (!sidebar) return null;
+    const now = Date.now();
+    if (!forceFresh && sidebarBindingsCache) {
+      const cached = sidebarBindingsCache.get(sidebar);
+      if (cached && now - cached.at < SIDEBAR_BINDINGS_TTL_MS && cached.value?.store && cached.value?.groupsById?.size) {
+        return cached.value;
+      }
+    }
     const listDiv = sidebar.firstElementChild || sidebar;
     const key = Object.keys(listDiv).find(k => k.startsWith('__reactFiber$')) || Object.keys(sidebar).find(k => k.startsWith('__reactFiber$'));
     let f = key ? (listDiv[key] || sidebar[key]) : null;
@@ -248,7 +258,9 @@
       }
       if (store && router && groupsById.size && startProjectConversation) break;
     }
-    return store ? { store, router, startProjectConversation, groupsById, projectLabels, sidebar } : null;
+    const value = store ? { store, router, startProjectConversation, groupsById, projectLabels, sidebar } : null;
+    if (sidebarBindingsCache && value) sidebarBindingsCache.set(sidebar, { at: now, value });
+    return value;
   }
 
   function conversationIdsForProject(projectId, state, groupsById) {
