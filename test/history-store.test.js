@@ -1,5 +1,31 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('fs');const os=require('os');const path=require('path');
  const {HistoryStore}=require('../src/history-store');
+test('HistoryStore 从 conversation_summaries.db 只读回填标题与项目，且无变更记录跳过写盘',async t=>{
+ const {DatabaseSync}=require('node:sqlite');
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'agy-db-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const dbDir=path.join(home,'.gemini','antigravity');fs.mkdirSync(dbDir,{recursive:true});
+ const s1='eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',s2='ffffffff-ffff-ffff-ffff-ffffffffffff';
+ const db=new DatabaseSync(path.join(dbDir,'conversation_summaries.db'));
+ db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, project_id TEXT, workspace_uris TEXT)');
+ const ins=db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)');
+ ins.run(s1,'SQLite回填标题','proj-1','["file:///Users/demo/w/my%20app"]');
+ ins.run(s2,'无项目会话','outside-of-project','["file:///Users/demo/ignored"]');
+ db.close();
+ const store=new HistoryStore({home});
+ const rec=[{session:s1,step:1,date:'2026-12-20',model:'Gemini Helium (High)',input:100,output:20},{session:s2,step:1,date:'2026-12-20',model:'Gemini Neon (High)',input:50,output:10}];
+ await store.record(rec);
+ const st1=fs.statSync(store.file);
+ await new Promise(r=>setTimeout(r,20));
+ await store.record(rec);
+ const st2=fs.statSync(store.file);
+ assert.equal(st2.mtimeMs,st1.mtimeMs);
+ const res=await store.scan();
+ const byId=new Map(res.sessions.map(s=>[s.id,s]));
+ assert.equal(byId.get(s1).title,'SQLite回填标题');
+ assert.equal(byId.get(s1).project,'my app');
+ assert.equal(byId.get(s2).title,'无项目会话');
+ assert.equal(byId.get(s2).project,'未归类项目');
+});
 test('HistoryStore 归档并聚合项目工作区与会话排行，自动补全同会话旧记录',async t=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'agy-proj-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
  const s1='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',s2='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';

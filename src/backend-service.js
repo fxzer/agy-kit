@@ -44,7 +44,13 @@ async function start(options={}) {
           const groups=Array.isArray(data?.quotaGroups)?data.quotaGroups.slice(0,32):[];
           const {records}=await store.collectRecords();
           const meta=data?.sessionMeta&&typeof data.sessionMeta==='object'&&!Array.isArray(data.sessionMeta)?data.sessionMeta:null;
-          if(meta){for(const r of records){const m=meta[r.session];if(m&&typeof m==='object'){if(!r.title&&typeof m.title==='string')r.title=m.title;if(!r.project&&typeof m.project==='string')r.project=m.project;}}}
+          const dbMeta=await store.loadSummaryDbMeta();
+          for(const r of records){
+            const m=meta?.[r.session];
+            if(m&&typeof m==='object'){if(!r.title&&typeof m.title==='string')r.title=m.title;if(!r.project&&typeof m.project==='string')r.project=m.project;}
+            const dm=dbMeta.get(r.session);
+            if(dm){if(!r.title&&dm.title)r.title=dm.title;if(!r.project&&dm.project)r.project=dm.project;}
+          }
           const res=estimateQuotaPools({quotaGroups:groups,records,stateDir:store.stateDir});
           const needTitle=new Map();
           for(const e of res.estimates){for(const s of e.topSessions||[]){if(/^会话\s/.test(s.title))needTitle.set(s.id,s);}}

@@ -52,15 +52,79 @@ function parseAnnotationTitle(text) {
   }
   return Buffer.from(bytes).toString('utf8').trim().slice(0, 120);
 }
+function parseWorkspaceProject(workspaceUris) {
+  if (!workspaceUris || workspaceUris === '[]') return '';
+  try {
+    const arr = JSON.parse(workspaceUris);
+    if (!Array.isArray(arr) || !arr[0]) return '';
+    return decodeURIComponent(String(arr[0]).split('/').filter(Boolean).pop() || '').trim().slice(0, 80);
+  } catch {
+    return '';
+  }
+}
 class HistoryStore {
   constructor({ home = os.homedir(), stateDir = path.join(home,'.gemini/agy-kit') } = {}) {
-    this.home = home; this.stateDir = stateDir; this.file = path.join(stateDir, 'usage-records.json'); this.cache = new Map(); this.titleCache = new Map(); this.collectPending = null;
+    this.home = home; this.stateDir = stateDir; this.file = path.join(stateDir, 'usage-records.json');
+    this.cache = new Map(); this.titleCache = new Map(); this.collectPending = null;
+    this._archiveMap = null; this._archiveFileKey = '';
+    this._summaryDbCache = null; this._summaryDbKey = '';
+  }
+  async _loadArchiveMap({ throwOnCorrupt = true } = {}) {
+    const stat = await fs.promises.stat(this.file).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+    if (!stat) {
+      this._archiveMap = new Map();
+      this._archiveFileKey = 'ENOENT';
+      return { map: this._archiveMap, warnings: [] };
+    }
+    const key = `${stat.size}:${stat.mtimeMs}`;
+    if (this._archiveMap && this._archiveFileKey === key) return { map: this._archiveMap, warnings: [] };
+    let parsed;
+    try {
+      parsed = JSON.parse(await fs.promises.readFile(this.file, 'utf8'));
+      if (!Array.isArray(parsed)) throw new Error('not array');
+    } catch {
+      if (throwOnCorrupt) throw new Error('用量归档损坏，未覆盖');
+      return { map: new Map(), warnings: ['用量归档无法读取'] };
+    }
+    const map = new Map(parsed.map(r => [r.id, r]));
+    this._archiveMap = map;
+    this._archiveFileKey = key;
+    return { map, warnings: [] };
+  }
+  async loadSummaryDbMeta() {
+    const dbPath = path.join(this.home, '.gemini', 'antigravity', 'conversation_summaries.db');
+    const stat = await fs.promises.stat(dbPath).catch(() => null);
+    if (!stat) return new Map();
+    const walStat = await fs.promises.stat(`${dbPath}-wal`).catch(() => null);
+    const key = `${stat.size}:${stat.mtimeMs}|${walStat ? `${walStat.size}:${walStat.mtimeMs}` : ''}`;
+    if (this._summaryDbCache && this._summaryDbKey === key) return this._summaryDbCache;
+    let DatabaseSync;
+    try { ({ DatabaseSync } = require('node:sqlite')); } catch { return new Map(); }
+    const map = new Map();
+    let db;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const rows = db.prepare('SELECT conversation_id, title, project_id, workspace_uris FROM conversation_summaries').all();
+      for (const row of rows) {
+        const sid = row?.conversation_id;
+        if (!sid || !/^[a-f\d-]{36}$/i.test(sid)) continue;
+        const title = String(row.title || '').trim().slice(0, 120);
+        const project = row.project_id === 'outside-of-project' ? '' : parseWorkspaceProject(row.workspace_uris);
+        if (title || project) map.set(sid, { title, project });
+      }
+      this._summaryDbCache = map;
+      this._summaryDbKey = key;
+    } catch {
+      return this._summaryDbCache || new Map();
+    } finally {
+      try { db?.close(); } catch {}
+    }
+    return map;
   }
   async record(records) {
-    // 只保存计数和模型标识，不落盘对话正文。
-    let existing = [];
-    try { existing = JSON.parse(await fs.promises.readFile(this.file,'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw new Error('用量归档损坏，未覆盖'); }
-    const rows = new Map(existing.map(r=>[r.id,r]));
+    // 只保存计数和模型标识，不落盘对话正文。复用内存索引避免每次整包读取重解析。
+    const { map: rows } = await this._loadArchiveMap({ throwOnCorrupt: true });
+    let dirty = false;
     for (const r of records) {
       if (r.source === 'cli') continue;
       if (!/^[a-f\d-]{36}$/i.test(r.session) || !Number.isInteger(r.step) || r.step < 0 || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) continue;
@@ -70,11 +134,21 @@ class HistoryStore {
       const title = String(r.title || prev?.title || '').trim().slice(0,120);
       if (project) clean.project = project;
       if (title) clean.title = title;
-      if (!prev || clean.output >= prev.output || (!prev.project && clean.project) || (!prev.title && clean.title)) rows.set(clean.id,clean);
+      const shouldUpdate = !prev || clean.output >= prev.output || (!prev.project && clean.project) || (!prev.title && clean.title);
+      if (shouldUpdate) {
+        const unchanged = prev && prev.output === clean.output && prev.input === clean.input && prev.cache === clean.cache && prev.cacheCreate === clean.cacheCreate && prev.model === clean.model && prev.date === clean.date && prev.at === clean.at && (prev.project || '') === (clean.project || '') && (prev.title || '') === (clean.title || '');
+        rows.set(clean.id, clean);
+        if (!unchanged) dirty = true;
+      }
     }
     if (rows.size > 100000) throw new Error('用量归档达到 10 万条，请导出后再整理');
+    if (!dirty) return;
     await fs.promises.mkdir(path.dirname(this.file),{recursive:true,mode:0o700});
-    const temp = this.file+'.tmp'; await fs.promises.writeFile(temp,JSON.stringify([...rows.values()]),{mode:0o600}); await fs.promises.rename(temp,this.file);
+    const temp = this.file+'.tmp';
+    await fs.promises.writeFile(temp,JSON.stringify([...rows.values()]),{mode:0o600});
+    await fs.promises.rename(temp,this.file);
+    const stat = await fs.promises.stat(this.file).catch(() => null);
+    if (stat) this._archiveFileKey = `${stat.size}:${stat.mtimeMs}`;
   }
   async scan(extraMeta) {
     return this.read(extraMeta);
@@ -123,7 +197,9 @@ class HistoryStore {
       if(cached.bad)warnings.push(`${cached.bad} 条日志未能解析`);
       for(const r of cached.records){const prev=rows.get(r.id);if(!prev||r.output>=prev.output)rows.set(r.id,r);}
     }
-    try { const own=JSON.parse(await fs.promises.readFile(this.file,'utf8'));mergeArchive(rows,own); } catch(e){if(e.code!=='ENOENT')warnings.push('用量归档无法读取');}
+    const { map: archiveMap, warnings: archWarnings } = await this._loadArchiveMap({ throwOnCorrupt: false });
+    if (archWarnings.length) warnings.push(...archWarnings);
+    if (archiveMap.size) mergeArchive(rows, archiveMap.values());
     return { records: [...rows.values()], warnings, filesCount: files.length };
   }
   async read(extraMeta) {
@@ -140,12 +216,18 @@ class HistoryStore {
       if (!cur.title && r.title) cur.title = r.title;
       sessionMeta.set(r.session, cur);
     }
+    const dbMeta = await this.loadSummaryDbMeta();
     const missingTitles = [];
     for (const [sid, cur] of sessionMeta) {
       const ext = safeExtra?.[sid];
       if (ext && typeof ext === 'object') {
         if (!cur.project && typeof ext.project === 'string') cur.project = ext.project.trim().slice(0, 80);
         if (!cur.title && typeof ext.title === 'string') cur.title = ext.title.trim().slice(0, 120);
+      }
+      const fromDb = dbMeta.get(sid);
+      if (fromDb) {
+        if (!cur.project && fromDb.project) cur.project = fromDb.project;
+        if (!cur.title && fromDb.title) cur.title = fromDb.title;
       }
       if (!cur.title) missingTitles.push([sid, cur]);
     }
