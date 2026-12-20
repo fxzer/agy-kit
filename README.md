@@ -55,7 +55,7 @@ Google Antigravity 2.x（macOS 桌面端）零依赖原生增强套件，集成�
 
 ## 环境要求
 
-- macOS + [Antigravity](https://antigravity.google/) 桌面客户端（`/Applications/Antigravity.app`，已适配至 `2.41.1`，兼容 `http://` 与 `https://` 本地 Hub 来源）
+- macOS + [Antigravity](https://antigravity.google/) 桌面客户端（`/Applications/Antigravity.app`，已适配至 `2.42.0`，兼容 `http://` 与 `https://` 本地 Hub 来源）
 - Node.js 18+（零第三方依赖，无需 `npm install`）
 
 ## 安装与使用
@@ -138,6 +138,7 @@ agy-kit/
 │   ├── inline-undo.js          # 原地撤回编辑与占位同步
 │   ├── native-undo.js          # 原生撤回状态解析与回滚桥接
 │   ├── folder-status.js        # 折叠项目状态聚合与角标渲染
+│   ├── recent-section.js       # 侧边栏顶部最近任务（5/10 条、项目标签与快捷新建）
 │   ├── terminal-font.js        # 内置终端 Nerd Font 热更新、行列重算与无损还原
 │   ├── terminal-font-picker.js # Portal 模糊搜索字体下拉选择器与样本预览
 │   ├── persistence.js          # ASAR 持久注入、备份校验与 macOS 签名
