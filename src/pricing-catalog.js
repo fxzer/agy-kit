@@ -2,9 +2,10 @@
 (function (root) {
   'use strict';
 
-  const PRICING_VERSION = '2026-12-01';
+  const PRICING_VERSION = '2026-12-20';
 
   const MODEL_DISPLAY_NAMES = Object.freeze({
+    'gemini-4-helium': 'Gemini 4 Helium',
     'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
     'gemini-4-neon': 'Gemini 4 Neon',
     'gemini-4-argon': 'Gemini 4 Argon',
@@ -29,6 +30,11 @@
 
   // 每 1M Tokens 美元单价（与 2026-12 官方公开目录对齐，支持时效区间与长上下文阶梯）
   const MODEL_PRICES = Object.freeze({
+    // Gemini Helium 为 Hydrogen 继任型号（公开 API 单价 $1.50 / $7.50 / 缓存 $0.075，可用 pricing-overrides.json 覆写）
+    'gemini-4-helium': [
+      { validFrom: null, validUntil: '2027-01-11T23:59:59Z', input: 1.5, output: 7.5, cached: 0.075, cacheWrite: 0 },
+      { validFrom: '2027-01-12T00:00:00Z', validUntil: null, input: 1.5, output: 7.5, cached: 0.075, cacheWrite: 1.875 }
+    ],
     'gemini-4-hydrogen': [
       { validFrom: null, validUntil: '2027-01-11T23:59:59Z', input: 1.5, output: 7.5, cached: 0.075, cacheWrite: 0 },
       { validFrom: '2027-01-12T00:00:00Z', validUntil: null, input: 1.5, output: 7.5, cached: 0.075, cacheWrite: 1.875 }
@@ -79,6 +85,13 @@
   });
 
   const MODEL_ALIASES = Object.freeze({
+    'gemini-helium': 'gemini-4-helium',
+    'gemini-neon': 'gemini-4-neon',
+    'gemini-argon': 'gemini-4-argon',
+    'gemini-carbon': 'gemini-4-carbon',
+    'gemini-hydrogen': 'gemini-4-hydrogen',
+    'orchestrator-helium': 'gemini-4-helium',
+    'gemini-pro-orchestrator-helium': 'gemini-4-helium',
     'orchestrator-argon': 'gemini-4-argon',
     'gemini-pro-orchestrator-argon': 'gemini-4-argon',
     'orchestrator-carbon': 'gemini-4-carbon',

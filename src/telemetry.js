@@ -6,6 +6,12 @@
   const pricingApi = typeof module === 'object' && module.exports ? require('./pricing-catalog') : (ns.__AGY_KIT_PRICING__ || root.__AGY_KIT_PRICING__);
   const calcCost = (model, input, output, cache, cacheCreate, at = 0) => pricingApi?.calculateRecordCost ? pricingApi.calculateRecordCost({ model, input, output, cache, cacheCreate, at }) : { priced: false, usd: 0, savedUsd: 0 };
   const number = value => value === undefined || value === null ? null : Number.isFinite(Number(value)) ? Number(value) : null;
+  const rowAtSec = row => {
+    const raw = row?.chatModel?.createdAt || row?.createdAt;
+    if (!raw) return 0;
+    const ms = timestamp(raw);
+    return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+  };
   function seconds(value) {
     if (typeof value === 'string' && value.endsWith('s')) return number(value.slice(0, -1));
     if (value && typeof value === 'object') return Number(value.seconds || 0) + Number(value.nanos || 0) / 1e9;
@@ -70,6 +76,7 @@
     if (groups.length > 0) {
       const nameStr = String(modelName || '');
       const matched = (/argon/i.test(nameStr) && groups.find(g => /argon/i.test(g.name))) ||
+        (/carbon/i.test(nameStr) && groups.find(g => /carbon/i.test(g.name))) ||
         (/claude|gpt/i.test(nameStr) && groups.find(g => /claude|gpt/i.test(g.name))) ||
         groups.find(g => /gemini\s*models/i.test(g.name)) ||
         groups[0];
@@ -181,7 +188,7 @@
     const totalPrompt = (input || 0) + cached + cacheCreate;
     state.composition.cacheHitRatio = promptReported && totalPrompt > 0
       ? `${(cached / totalPrompt * 100).toFixed(1)}%` : '未上报';
-    const tc = promptReported ? calcCost(state.modelName, input || 0, output, cached, cacheCreate) : { priced: false, usd: 0, savedUsd: 0 };
+    const tc = promptReported ? calcCost(state.modelName, input || 0, output, cached, cacheCreate, rowAtSec(ctxRow)) : { priced: false, usd: 0, savedUsd: 0 };
     state.costStats = { turnUsd: tc.priced ? tc.usd : null, turnSavedUsd: tc.priced ? tc.savedUsd : null, sessionUsd: 0, sessionSavedUsd: 0, priced: tc.priced, partial: false };
     state.turnStats = { outputTokens: promptReported || output > 0 ? output : null, thinkingTokens: thinkingOutput, cacheReadTokens: promptReported ? cached : null };
     if (detailed && context?.tokenBreakdown?.groups?.length) {
@@ -303,9 +310,10 @@
           const totalSec = (ttft || 0) + (stream || 0);
           const speedTps = output > 0 && totalSec > 0 ? Number((output / totalSec).toFixed(1)) : null;
           const stepIdx = r?.stepIndices?.at(-1);
-          const tc = calcCost(cm?.modelDisplayName || cm?.model || '', input, output, cacheRead, cacheCreate);
+          const atSec = rowAtSec(r);
+          const tc = calcCost(cm?.modelDisplayName || cm?.model || '', input, output, cacheRead, cacheCreate, atSec);
           return {
-            index: idx, stepIdx: Number.isInteger(stepIdx) ? stepIdx : null, model: cm?.modelDisplayName || cm?.model || '', label: '',
+            index: idx, stepIdx: Number.isInteger(stepIdx) ? stepIdx : null, atSec, model: cm?.modelDisplayName || cm?.model || '', label: '',
             ttft: ttft === null ? null : Number(ttft.toFixed(2)), streamSec: stream === null ? null : Number(stream.toFixed(2)), durationSec: totalSec > 0 ? Number(totalSec.toFixed(2)) : null, speedTps,
             input: number(u.inputTokens) !== null ? input : null, cacheRead: number(u.cacheReadTokens) !== null ? cacheRead : null, cacheCreate: number(u.cacheCreationTokens) !== null ? cacheCreate : null, output: number(u.outputTokens) !== null ? output : null, thinking,
             promptTotal, contextUsed, totalTokens, costUsd: tc.priced ? tc.usd : null, savedUsd: tc.priced ? tc.savedUsd : null, isCompression: false
@@ -415,6 +423,30 @@
           };
           for (let i = 0; i < archiveSteps.length; i++) labelStep(archiveSteps[i], archiveOffset + i);
           if (archiveSteps !== steps) for (let i = 0; i < steps.length; i++) labelStep(steps[i], offset + i);
+          if (entry.turnRows?.size) {
+            const stepAtMap = new Map();
+            const collectAt = (list, off) => {
+              for (let i = 0; i < list.length; i++) {
+                const raw = list[i]?.metadata?.createdAt;
+                if (!raw) continue;
+                const ms = timestamp(raw);
+                if (Number.isFinite(ms) && ms > 0) stepAtMap.set(off + i, Math.floor(ms / 1000));
+              }
+            };
+            collectAt(archiveSteps, archiveOffset);
+            if (archiveSteps !== steps) collectAt(steps, offset);
+            if (stepAtMap.size) {
+              for (const t of entry.turnRows.values()) {
+                if (!t.atSec && Number.isInteger(t.stepIdx) && stepAtMap.has(t.stepIdx)) {
+                  const atSec = stepAtMap.get(t.stepIdx);
+                  t.atSec = atSec;
+                  const tc = calcCost(t.model, t.input || 0, t.output || 0, t.cacheRead || 0, t.cacheCreate || 0, atSec);
+                  t.costUsd = tc.priced ? tc.usd : null;
+                  t.savedUsd = tc.priced ? tc.savedUsd : null;
+                }
+              }
+            }
+          }
           const next = analyze(entry.row, quotaState.configs, modules.contextDetailed, selectedModel, quotaState.quotaGroups, entry.stepLabels, entry.validRow);
           if (entry.compression && next.tokensUsed && next.tokenBudget > 0 && (next.tokensUsed / next.tokenBudget) >= 0.85) {
             entry.compression = null;

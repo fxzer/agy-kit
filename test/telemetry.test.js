@@ -276,6 +276,36 @@ test('配额耗尽省略 remainingFraction 时按 0% 展示，空配额对象不
   const disabled = analyze(null, [{ label: 'Gemini 4 Carbon', quotaInfo: {} }], true, 'Gemini 4 Carbon', []);
   assert.equal(disabled.quotaReady, false);
 });
+test('Carbon 独立配额池正确匹配且按真实时间戳计算调价前单价，覆盖 Helium 与 Neon', () => {
+  const { calculateRecordCost } = require('../src/pricing-catalog');
+  const groups = [
+    { displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.9, resetTime: Date.now() + 3600000 }] },
+    { displayName: 'Gemini 4 Carbon', buckets: [{ window: 'weekly', remainingFraction: 0.42, resetTime: Date.now() + 86400000 }] }
+  ];
+  const carbon = analyze(null, [], true, 'Gemini 4 Carbon (High)', groups);
+  assert.equal(carbon.quotaReady, true);
+  assert.equal(carbon.quota.matchedGroup, 'Gemini 4 Carbon');
+  assert.equal(carbon.quota.percent, 42);
+
+  const novArgonRow = {
+    chatModel: {
+      model: 'Gemini 4 Argon (High)',
+      createdAt: '2026-11-15T12:00:00Z',
+      usage: { inputTokens: '1000000', outputTokens: '0' }
+    }
+  };
+  const decArgonRow = {
+    chatModel: {
+      model: 'Gemini 4 Argon (High)',
+      createdAt: '2026-12-15T12:00:00Z',
+      usage: { inputTokens: '1000000', outputTokens: '0' }
+    }
+  };
+  assert.equal(analyze(novArgonRow, [], false).costStats.turnUsd, 2);
+  assert.equal(analyze(decArgonRow, [], false).costStats.turnUsd, 4);
+  assert.equal(calculateRecordCost({ model: 'Gemini Helium (High)', input: 1000000, output: 0 }).usd, 1.5);
+  assert.equal(calculateRecordCost({ model: 'Gemini Neon (High)', input: 1000000, output: 0 }).usd, 3);
+});
 test('最新一轮报错无用量时保留上轮有效上下文，并在压缩后续增长后自动退场', () => {
   const errRow = { chatModel: { model: 'm1', error: { message: 'HTTP 429 rate limit' } } };
   const kept = analyze(errRow, [], true, null, [], {}, row);
