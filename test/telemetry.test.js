@@ -120,7 +120,7 @@ test('新对话无 sessionId 且开启 quotaPool 时也能同步更新配额', a
     collector.stop();
   } finally { global.fetch = originalFetch; global.location = originalLocation; }
 });
-test('配额接口报错进入 10 分钟熔断，冷却期内不再重复发起请求', async () => {
+test('配额接口报错进入熔断，冷却期内不再重复发起请求', async () => {
   const originalFetch = global.fetch, originalLocation = global.location;
   global.location = { pathname: '/' };
   let calls = 0;
@@ -137,7 +137,31 @@ test('配额接口报错进入 10 分钟熔断，冷却期内不再重复发起�
     collector.stop();
   } finally { global.fetch = originalFetch; global.location = originalLocation; }
 });
-test('多实例共享配额缓存与 3 分钟冷却，不重复请求配额接口', async () => {
+test('配额熔断期间自动刷新被拦截，手动刷新间隔 15 秒后可越过冷却', async () => {
+  const originalFetch = global.fetch, originalLocation = global.location, originalNow = Date.now;
+  global.location = { pathname: '/' };
+  let now = 1800000000000, calls = 0, fail = true;
+  Date.now = () => now;
+  global.fetch = async (url) => {
+    calls++;
+    if (fail) return { ok: false, status: 500, json: async () => ({}) };
+    if (url.includes('GetUserStatus')) return { ok: true, json: async () => ({ userStatus: { cascadeModelConfigData: { clientModelConfigs: [] } } }) };
+    return { ok: true, json: async () => ({ response: { groups: [] } }) };
+  };
+  try {
+    const collector = create({ quotaState: createQuotaState() }), target = {}, modules = { quotaPool: true };
+    assert.equal(await collector.refreshQuotaOnly(target, modules, null, true), false);
+    assert.equal(calls, 2);
+    fail = false;
+    now += 56000;
+    assert.equal(await collector.refreshQuotaOnly(target, modules, null, false), false);
+    assert.equal(calls, 2);
+    assert.equal(await collector.refreshQuotaOnly(target, modules, null, true), true);
+    assert.equal(calls, 4);
+    collector.stop();
+  } finally { global.fetch = originalFetch; global.location = originalLocation; Date.now = originalNow; }
+});
+test('多实例共享配额缓存与最小间隔，不重复请求配额接口', async () => {
   const originalFetch = global.fetch, originalLocation = global.location;
   global.location = { pathname: '/' };
   let quotaCalls = 0;

@@ -60,6 +60,7 @@
       this.activeUntil = 0;
       this.wasRunning = false;
       this.lastHudPollAt = 0;
+      this.quotaTimer = null;
       this.hudOpen = false;
       this.activeTab = 'live';
       this.reports = null;
@@ -84,7 +85,11 @@
         if (!this.mounted) return;
         if (document.hidden) {
           this.clearPollTimer();
-        } else if (this.schedulePendingRetry()) {
+          this.clearQuotaTimer();
+          return;
+        }
+        this.refreshQuotaNow(false);
+        if (this.schedulePendingRetry()) {
           return;
         } else if (this.telemetry.running || Date.now() < this.activeUntil) {
           this.schedulePoll(800 + Math.random() * 600);
@@ -120,6 +125,37 @@
         this.pollTimer = null;
         this.tick();
       }, delayMs);
+    }
+
+    clearQuotaTimer() {
+      if (this.quotaTimer) {
+        clearTimeout(this.quotaTimer);
+        this.quotaTimer = null;
+      }
+    }
+
+    // 额度低频自动刷新：可见时约每 60 到 75 秒一次，与任务轮询解耦；隐藏时暂停。
+    scheduleQuotaRefresh(delayMs = 60000 + Math.random() * 15000) {
+      this.clearQuotaTimer();
+      if (!this.mounted || document.hidden) return;
+      this.quotaTimer = setTimeout(() => {
+        this.quotaTimer = null;
+        this.refreshQuotaNow(false);
+      }, delayMs);
+    }
+
+    async refreshQuotaNow(force = false) {
+      if (!this.mounted || document.hidden || !this.collector) return;
+      try {
+        if (!store.config.modules.quotaPool) return;
+        const model = insightsApi.resolveModel(this.resolveScopeEl());
+        const changed = await this.collector.refreshQuotaOnly(this.telemetry, store.config.modules, model, force);
+        if (changed && this.mounted) this.updateView();
+      } catch {
+        // 配额失败由 telemetry 内部冷却处理，这里只保证定时器继续运行。
+      } finally {
+        if (this.mounted) this.scheduleQuotaRefresh();
+      }
     }
 
     schedulePendingRetry() {
@@ -212,6 +248,7 @@
       this.collector = telemetryApi.create();
       this.route = location.pathname;
       this.render();
+      this.scheduleQuotaRefresh();
       this.pollTelemetry({ forceQuota: false, refreshQuota: true }).then(() => {
         if (!this.mounted) return;
         this.updateView();
@@ -244,6 +281,7 @@
       document.removeEventListener('keydown', this.onUserSubmit, true);
       this.collector?.stop();
       this.clearPollTimer();
+      this.clearQuotaTimer();
       if (this.composerDebounce) clearTimeout(this.composerDebounce);
       this.composerDebounce = null;
       if (this.composerObserver) this.composerObserver.disconnect();

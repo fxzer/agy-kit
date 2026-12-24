@@ -222,10 +222,11 @@
     state.error = failure ? insights.classify(failure) : '';
     return state;
   }
-  const QUOTA_MIN_INTERVAL_MS = 180000;
+  // 自动刷新最小间隔略小于前端 60 秒定时器，保证定时触发不被闸门吞掉；多面板共享 quotaState 去重。
+  const QUOTA_MIN_INTERVAL_MS = 55000;
   const QUOTA_FORCE_MIN_GAP_MS = 15000;
-  const QUOTA_ERROR_BASE_COOLDOWN_MS = 600000;
-  const QUOTA_ERROR_MAX_COOLDOWN_MS = 1800000;
+  const QUOTA_ERROR_BASE_COOLDOWN_MS = 60000;
+  const QUOTA_ERROR_MAX_COOLDOWN_MS = 600000;
   function createQuotaState() {
     return { configs: [], quotaGroups: [], lastAttemptAt: 0, fetchedAt: 0, cooldownUntil: 0, consecutiveErrors: 0, inFlight: null };
   }
@@ -257,7 +258,8 @@
     }
     async function refreshQuota(force) {
       const now = Date.now();
-      if (now < quotaState.cooldownUntil) return;
+      // 手动触发可越过失败冷却，但仍受 15 秒强制间隔约束，避免连点打爆接口。
+      if (!force && now < quotaState.cooldownUntil) return;
       if (quotaState.inFlight) return quotaState.inFlight;
       const minGap = force ? QUOTA_FORCE_MIN_GAP_MS : QUOTA_MIN_INTERVAL_MS;
       if (quotaState.lastAttemptAt > 0 && now - quotaState.lastAttemptAt < minGap) return;
@@ -512,6 +514,14 @@
         if (target.liveEstimate) next.speedTps = target.speedTps;
         if (!modules.quotaPool) next.quotaReady = false;
         Object.assign(target, next);
+      },
+      // 仅刷新配额并重算展示，不触发轨迹 RPC，供前端低频定时器使用。
+      async refreshQuotaOnly(target, modules, selectedModel = null, force = false) {
+        if (stopped || !modules.quotaPool) return false;
+        await refreshQuota(force);
+        if (stopped || !quotaState.fetchedAt) return false;
+        this.reanalyze(target, modules, selectedModel);
+        return true;
       },
       stop() { stopped = true; controller?.abort(); cache.clear(); }
     };
